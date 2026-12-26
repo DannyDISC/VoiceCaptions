@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -17,10 +18,14 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "libs"), str(ROOT)]
 
 import numpy as np  # noqa: E402
+from PySide6.QtCore import QObject, Signal  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+import shiboken6  # noqa: E402
 
-from voicecaptions import app, vrchat  # noqa: E402
-from voicecaptions.events import BLOCK, Caption, SoundEvent  # noqa: E402
+from voicecaptions import __version__, app, vrchat  # noqa: E402
+from voicecaptions.events import BLOCK, Caption, Reply, SoundEvent  # noqa: E402
 from voicecaptions.settings import Settings  # noqa: E402
+from voicecaptions.updater import UpdateStatus  # noqa: E402
 
 
 class Recorder:
@@ -35,6 +40,7 @@ class Recorder:
         self.journal.append((self.name, "new"))
         part = mock.Mock()
         part.arguments = arguments
+        part.close.return_value = []
         part.stop.side_effect = lambda: self.journal.append((self.name, "stop"))
         self.made.append(part)
         return part
@@ -183,11 +189,609 @@ class ControllerTest(unittest.TestCase):
             self.settings.vrchat_port = port
             self.controller.apply(self.settings)
             self.settle()
-            self.controller.say("hi")
+            self.controller.say(1, "hi")
             self.assertEqual(self.bridge.status.emit.call_args.args, ("notice", "ok", ""))
-        self.controller.say("hi")
+        self.controller.say(2, "hi")
         self.assertEqual(self.bridge.status.emit.call_args.args, ("notice", "error", app.NOT_SENT))
         self.assertEqual(self.parts["chatbox"].made[-1].say.call_count, 2)
+        self.assertEqual([call.args[0] for call in self.bridge.reply.emit.call_args_list],
+                         [Reply(1, "hi", "hi"), Reply(2, "hi", "hi", delivered=False)])
+
+    def test_words_that_are_typed_while_vrchat_is_connected_wait(self) -> None:
+        go, busy = threading.Event(), threading.Event()
+        made = self.parts["chatbox"]
+
+        def slow(*arguments):
+            busy.set()
+            go.wait(5)
+            return made(*arguments)
+
+        with mock.patch.object(app, "VRChatChatbox", slow), mock.patch.object(app, "is_listening", return_value=True):
+            self.controller.start()
+            self.assertTrue(busy.wait(5))
+            self.controller.say(1, "one")
+            self.controller.say(2, "two")
+            self.bridge.reply.emit.assert_not_called()
+            go.set()
+            self.settle()
+            chatbox = made.made[-1]
+            self.assertEqual([call.args[0] for call in chatbox.say.call_args_list], [["one"], ["two"]])
+            self.assertEqual([call.args[0] for call in self.bridge.reply.emit.call_args_list],
+                             [Reply(1, "one", "one"), Reply(2, "two", "two")])
+            # Off and on again: nothing may go to the old connection, which is about to end.
+            go.clear()
+            for on in (False, True):
+                self.settings.vrchat = on
+                self.controller.apply(self.settings)
+            chatbox.close.assert_called_once_with()
+            self.controller.say(3, "three")
+            self.assertEqual(chatbox.say.call_count, 2)
+            go.set()
+            self.settle()
+            self.assertEqual(chatbox.say.call_count, 2)
+            made.made[-1].say.assert_called_once_with(["three"])
+
+    def test_words_are_called_not_sent_when_vrchat_cannot_be_connected(self) -> None:
+        self.parts["chatbox"].fail = True
+        with self.assertLogs("voicecaptions", "ERROR"):
+            self.controller.start()
+            self.controller.say(1, "early")
+            self.settle()
+            self.controller.say(2, "late")
+        self.assertEqual([call.args[0] for call in self.bridge.reply.emit.call_args_list],
+                         [Reply(1, "early", "early", delivered=False), Reply(2, "late", "late", delivered=False)])
+
+    def test_the_translator_runs_only_while_captions_or_replies_need_it(self) -> None:
+        with mock.patch.object(app, "Translator") as worker:
+            made = worker.return_value
+            self.controller.start()
+            self.settle()
+            self.change(reply_translate=True)   # no language yet
+            worker.assert_not_called()
+            self.change(reply_language="ru")
+            worker.assert_called_once_with(ROOT, mock.ANY, False)
+            made.start.assert_called_once_with(False)
+            tell = worker.call_args.args[1]
+            tell("ready", "The translator is ready.")
+            status = self.bridge.status.emit
+            self.assertEqual(status.call_args.args, ("translation", "ready", "The translator is ready."))
+            for change in (dict(reply_language="fr"), dict(caption_language="ko"), dict(caption_language="de"),
+                           dict(reply_translate=False), dict(reply_translate=True), dict(caption_language="en")):
+                status.reset_mock()
+                self.change(**change)
+                # Not started again. The window forgot the state when the language changed, so it comes again.
+                self.assertEqual(status.call_args.args, ("translation", "ready", "The translator is ready."), change)
+            self.change(reply_second=True, reply_second_language="es", font_size=30)
+            worker.assert_called_once()
+            made.stop.assert_not_called()
+
+            self.change(safe_graphics=True)
+            made.stop.assert_called_once()
+            self.assertEqual(worker.call_args.args, (ROOT, mock.ANY, True))
+            tell("error", "old news")
+            self.assertNotIn("old news", str(status.call_args_list))
+            self.controller.repair_translation()
+            self.settle()
+            self.assertEqual(made.start.call_args.args, (True,))
+
+            self.change(vrchat=False)
+            self.assertEqual(made.stop.call_count, 3)
+            self.assertIsNone(self.controller._translator)
+            self.assertIn(mock.call("translation", "off", ""), status.call_args_list)
+            count = worker.call_count
+            self.controller.repair_translation()
+            self.settle()
+            self.assertEqual(worker.call_count, count)
+
+    def test_a_translator_that_cannot_start_is_shown_without_naming_a_language(self) -> None:
+        self.settings.vrchat = True
+        with mock.patch.object(app, "Translator", side_effect=OSError):
+            self.change(reply_translate=True, reply_language="ru")
+        part, state, message = self.bridge.status.emit.call_args.args
+        self.assertEqual((part, state), ("translation", "error"))
+        self.assertNotIn("English", message)
+
+
+class FakeTranslator:
+    """Keeps every request until the test answers it."""
+
+    def __init__(self) -> None:
+        self.accepts, self.asked = True, []
+
+    def submit(self, text, language, done, kind="caption") -> bool:
+        if self.accepts:
+            self.asked.append((text, language, done, kind))
+        return self.accepts
+
+    def requests(self) -> list:
+        return [(text, language, kind) for text, language, _, kind in self.asked]
+
+    def answer(self, *texts) -> None:
+        for text in texts:
+            self.asked.pop(0)[2](text)
+
+    def stop(self) -> None:
+        self.accepts = False
+        self.answer(*[None] * len(self.asked))
+
+
+class RepliesTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.settings = Settings(reply_translate=True, reply_language="ru")
+        self.bridge = mock.Mock()
+        self.controller = app.Controller(ROOT, self.settings, self.bridge)
+        self.addCleanup(lambda: self.controller._closing or self.controller.stop())
+        self.translator = self.controller._translator = FakeTranslator()
+        self.chatbox = self.controller._chatbox = mock.Mock()
+        self.chatbox.close.return_value = []
+        self.jobs = []
+        for target, name, value in ((app, "is_listening", lambda host, port: True),
+                                    (self.controller, "_run", self.jobs.append)):   # nothing really starts here
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def change(self, **values) -> None:
+        for name, value in values.items():
+            setattr(self.settings, name, value)
+        self.controller.apply(self.settings)
+        self.controller._jobs.submit(lambda: None).result(5)
+
+    @property
+    def news(self) -> list[Reply]:
+        return [call.args[0] for call in self.bridge.reply.emit.call_args_list]
+
+    @property
+    def sent(self) -> list[list[str]]:
+        return [call.args[0] for call in self.chatbox.say.call_args_list]
+
+    def test_without_translation_words_leave_at_once_as_they_are(self) -> None:
+        self.change(reply_translate=False)
+        long = "word " * 40 + "end"
+        self.controller.say(1, "Hello  there")
+        self.controller.say(2, long)
+        self.assertEqual(self.translator.asked, [])
+        self.assertEqual(self.news, [Reply(1, "Hello  there", "Hello  there"), Reply(2, long, long, parts=2)])
+        self.assertEqual(self.sent[0], ["Hello there"])
+        self.assertEqual(" ".join(self.sent[1]), long)
+        self.change(reply_translate=True, reply_language="")   # not chosen yet counts as off
+        self.controller.say(3, "Hi")
+        self.assertEqual(self.news[-1], Reply(3, "Hi", "Hi"))
+
+    def test_waiting_then_sent_then_the_meaning(self) -> None:
+        self.controller.say(7, "How are you?")
+        self.assertEqual(self.news, [Reply(7, "How are you?")])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.translator.requests(), [("How are you?", "ru", "reply")])
+        self.translator.answer("Как дела?")
+        self.assertEqual(self.sent, [["Как дела?"]])
+        done = Reply(7, "How are you?", "Как дела?", "Russian")
+        self.assertEqual(self.news[1:], [done])
+        self.assertEqual(self.translator.requests(), [("Как дела?", "en", "check")])
+        self.translator.answer("How are things?")
+        self.assertEqual(self.news[2:], [replace(done, meaning="How are things?")])
+        self.assertEqual(len(self.sent), 1)
+
+    def test_no_news_when_there_is_no_meaning(self) -> None:
+        self.controller.say(1, "Hello")
+        self.translator.answer("Привет", None)
+        self.assertEqual(len(self.news), 2)
+        self.change(caption_language="ru")   # the person reads Russian, there is nothing to translate back
+        self.controller.say(2, "Hello")
+        self.translator.answer("Привет")
+        self.assertEqual(self.translator.asked, [])
+        self.assertEqual(len(self.news), 4)
+
+    def test_a_second_language_in_brackets(self) -> None:
+        self.change(reply_second=True, reply_second_language="de")
+        self.controller.say(1, "How are you?")
+        self.assertEqual(self.translator.requests(), [("How are you?", "ru", "reply"), ("How are you?", "de", "reply")])
+        self.translator.answer("Как дела?")
+        self.assertEqual(self.sent, [])
+        self.translator.answer("Wie geht es dir?")
+        self.assertEqual(self.sent, [["Как дела?\n(Wie geht es dir?)"]])
+        self.assertEqual(self.news[-1], Reply(1, "How are you?", "Как дела?\n(Wie geht es dir?)", "Russian"))
+        self.assertEqual(self.translator.requests(), [("Как дела?", "en", "check")])   # without the brackets
+        self.translator.answer(None)
+
+        long = "очень " * 30
+        self.controller.say(2, "Very long")
+        self.translator.answer(long, "Das dauert")
+        self.assertEqual(self.sent[-1][-1], "(Das dauert)")
+        self.assertEqual((self.news[-1].parts, self.news[-1].sent), (3, "\n".join(self.sent[-1])))
+
+    def test_the_second_language_keeps_the_persons_own_spelling(self) -> None:
+        self.change(reply_second=True, reply_second_language="en")
+        self.controller.say(1, "u wanna play with us later")
+        self.translator.answer("Хочешь поиграть с нами позже?", "Do you want to play with us later?")
+        self.assertEqual(self.sent, [["Хочешь поиграть с нами позже?\n(u wanna play with us later)"]])
+        # Two languages can look alike. Then it must not be the person's own language in the brackets.
+        for typed, english in (("Sehr lang", "Very long"), ("ik ben hier in de wereld", "I am here in the world")):
+            self.controller._handed.clear()
+            self.translator.asked.clear()
+            self.controller.say(2, typed)
+            self.translator.answer("Ответ", english)
+            self.assertEqual(self.sent[-1], [f"Ответ\n({english})"])
+
+    def test_the_same_words_are_not_shown_twice(self) -> None:
+        self.change(reply_second=True)
+        self.controller.say(1, "lol")
+        self.translator.answer("lol", "LOL")
+        self.assertEqual(self.sent, [["lol"]])
+        self.assertEqual(self.news[-1], Reply(1, "lol", "lol"))
+        self.change(reply_second_language="ru")   # the same language twice is one language
+        self.controller.say(2, "Hello")
+        self.assertEqual(self.translator.requests(), [("Hello", "ru", "reply")])
+
+    def test_words_that_are_already_in_that_language_stay_as_typed(self) -> None:
+        typed = "привет как у вас дела сегодня"
+        self.controller.say(1, typed)
+        self.translator.answer("Привет, как у вас дела сегодня?")
+        self.assertEqual((self.sent, self.news[-1]), ([[typed]], Reply(1, typed, typed)))
+        self.assertEqual(self.translator.asked, [])   # no meaning needed
+        self.change(reply_second=True)
+        self.controller.say(2, typed)
+        self.translator.answer("Привет, как у вас дела сегодня?", "Hi, how are you today?")
+        both = typed + "\n(Hi, how are you today?)"
+        self.assertEqual((self.sent[-1], self.news[-1]), ([both], Reply(2, typed, both)))
+        self.controller.say(3, "нет, Night_Fox2")   # a name is the same in every language
+        self.translator.answer("ні, Night_Fox2", "no, Night_Fox2")
+        self.assertEqual(self.sent[-1], ["ні, Night_Fox2\n(no, Night_Fox2)"])
+
+    def test_the_own_words_are_sent_when_there_is_no_translation(self) -> None:
+        self.change(reply_second=True)
+        own = dict(typed="Hello", sent="Hello", failed=True)
+        self.controller.say(1, "Hello")
+        self.translator.answer(None)   # the second language is not awaited
+        self.assertEqual(self.news[-1], Reply(1, **own))
+        self.translator.answer("Hello!")   # it comes too late and changes nothing
+        self.translator.accepts = False
+        self.controller.say(2, "Hello")
+        self.controller._translator = None
+        self.controller.say(3, "Hello")
+        self.assertEqual(self.news[2:], [Reply(2, "Hello"), Reply(2, **own), Reply(3, "Hello"), Reply(3, **own)])
+        self.assertEqual(self.sent, [["Hello"]] * 3)
+
+    def test_without_the_second_language_when_only_that_one_fails(self) -> None:
+        self.change(reply_second=True, reply_second_language="de")
+        self.controller.say(1, "Hello")
+        self.translator.answer("Привет", None)
+        self.assertEqual(self.news[-1], Reply(1, "Hello", "Привет", "Russian", second_failed=True))
+        self.assertEqual(self.sent, [["Привет"]])
+
+    def test_an_answer_that_comes_at_once_is_fine(self) -> None:
+        def submit(text, language, done, kind="caption"):
+            done(text)
+            return True
+
+        self.translator.submit = submit
+        self.change(reply_second=True)
+        self.controller.say(1, "😂")
+        self.assertEqual(self.news, [Reply(1, "😂"), Reply(1, "😂", "😂")])
+
+    def wait_for(self, what) -> None:
+        end = time.monotonic() + 5
+        while not what() and time.monotonic() < end:
+            time.sleep(0.005)
+        self.assertTrue(what())
+
+    def test_the_time_limit(self) -> None:
+        self.change(reply_second=True, reply_second_language="de")
+        with mock.patch.object(app, "REPLY_SECONDS", 0.05):
+            self.controller.say(1, "Hello")
+            self.wait_for(lambda: len(self.news) == 2)
+            self.assertEqual(self.news[-1], Reply(1, "Hello", "Hello", failed=True))
+            self.translator.answer("Привет", "Hallo")
+            self.controller.say(2, "Thanks")
+            self.translator.answer("Спасибо")   # one is there in time, the other is not
+            self.wait_for(lambda: len(self.news) == 4)
+        self.assertEqual(self.news[-1], Reply(2, "Thanks", "Спасибо", "Russian", second_failed=True))
+        self.assertEqual(self.sent, [["Hello"], ["Спасибо"]])
+
+    def test_replies_leave_in_the_order_in_which_they_were_typed(self) -> None:
+        for number, text in enumerate(("one", "two", "three"), 1):
+            self.controller.say(number, text)
+        self.change(caption_language="de", reply_translate=False)   # these three are not lost
+        self.controller.say(4, "four")
+        self.assertEqual([reply.sent for reply in self.news], [""] * 3)
+        requests, self.translator.asked = self.translator.asked, []
+        requests[2][2]("три")
+        requests[2][2]("drei")   # what is decided stays
+        requests[1][2](None)
+        self.assertEqual(self.sent, [])
+        requests[0][2]("один")
+        self.assertEqual(self.sent, [["один"], ["two"], ["три"], ["four"]])
+        self.assertEqual([(reply.id, reply.failed) for reply in self.news[3:]],
+                         [(1, False), (2, True), (3, False), (4, False)])
+
+    def test_vrchat_off_drops_what_waits(self) -> None:
+        self.controller.say(1, "Hello")
+        self.controller.say(2, "Secret")
+        self.change(vrchat=False)
+        self.chatbox.close.assert_called_once_with()
+        off = [Reply(1, "Hello", "Hello", delivered=False), Reply(2, "Secret", "Secret", delivered=False)]
+        self.assertEqual(self.news[2:], off)
+        self.translator.answer("Привет")
+        self.controller.say(3, "Three")
+        self.change(vrchat=True)
+        self.translator.answer("Секрет")
+        self.assertEqual(self.news[4:], [Reply(3, "Three", "Three", delivered=False)])
+        self.chatbox.say.assert_not_called()
+        self.controller._chatbox_jobs = 0   # connected again
+        self.controller.say(4, "Four")
+        self.translator.answer("Четыре")
+        self.assertEqual(self.sent, [["Четыре"]])
+        self.assertEqual([reply.id for reply in self.news[5:]], [4, 4])
+
+    def test_vrchat_off_also_tells_what_the_chatbox_still_held(self) -> None:
+        for number, text in enumerate(("one", "two", "three"), 1):
+            self.controller.say(number, text)
+        self.translator.answer("один", "два")   # both are called sent, but the second one waits for its turn
+        self.assertEqual([reply.delivered for reply in self.news[3:]], [True, True])
+        meanings = [done for _, _, done, kind in self.translator.asked if kind == "check"]
+        self.chatbox.close.return_value = [1]
+        self.change(vrchat=False)
+        off = [Reply(2, "two", "two", delivered=False), Reply(3, "three", "three", delivered=False)]
+        self.assertEqual(self.news[5:], off)
+        meanings[1]("two")   # nobody got these words
+        self.assertEqual(self.news[7:], [])
+        meanings[0]("one")
+        self.assertEqual(self.news[7:], [Reply(1, "one", "один", "Russian", meaning="one")])
+
+    def test_vrchat_off_in_the_middle_of_a_long_reply(self) -> None:
+        self.controller.say(1, "one")
+        self.controller.say(2, "long")
+        self.translator.answer("один", "очень " * 60)
+        cut = self.news[-1]
+        self.assertEqual((cut.id, cut.parts, cut.delivered), (2, 3, True))
+        self.chatbox.close.return_value = [2]   # its first message is there already
+        self.change(vrchat=False)
+        self.assertEqual(self.news[4:], [replace(cut, delivered=False, unsent=2)])
+
+    def test_vrchat_off_at_the_moment_of_the_news(self) -> None:
+        arrived = []
+
+        def emit(reply: Reply) -> None:
+            if reply.language:   # the news that it was sent is on its way, and is overtaken
+                self.chatbox.close.return_value = [1]
+                self.change(vrchat=False)
+            arrived.append(reply)
+
+        self.bridge.reply.emit.side_effect = emit
+        self.controller.say(1, "one")
+        self.translator.answer("один")
+        off = Reply(1, "one", "one", delivered=False)
+        self.assertEqual(arrived, [Reply(1, "one"), off, Reply(1, "one", "один", "Russian"), off])
+
+    def test_a_translator_that_starts_again_loses_nothing(self) -> None:
+        self.controller.say(1, "Hello")
+        self.controller._stop_part("_translator")
+        self.assertEqual(self.news[-1], Reply(1, "Hello", "Hello", failed=True))
+
+    def test_the_last_words_are_sent_when_the_program_closes(self) -> None:
+        self.change(reply_second=True, reply_second_language="de")
+        self.controller.say(1, "Hello")
+        self.controller.say(2, "Bye")
+        self.translator.answer("Привет")
+        order = mock.Mock()
+        order.attach_mock(self.chatbox, "chatbox")
+        self.controller.stop()
+        self.assertEqual([call[0] for call in order.mock_calls],
+                         ["chatbox.say", "chatbox.say", "chatbox.forget_captions", "chatbox.stop"])
+        self.assertEqual(self.sent, [["Привет"], ["Bye"]])
+        self.assertEqual(self.translator.asked, [])   # nobody asks for a meaning any more
+        self.assertEqual(len(self.news), 2)   # the window is closed, it hears nothing any more
+
+    def test_answers_and_the_time_limit_at_the_same_moment(self) -> None:
+        count, told, lock = 120, {}, threading.Lock()
+
+        def tell(reply: Reply) -> None:
+            with lock:
+                told.setdefault(reply.id, []).append(reply)
+
+        self.bridge.reply.emit.side_effect = tell
+        self.change(caption_language="ru")   # without the way back
+        slowest = 0.0
+        with mock.patch.object(app, "REPLY_SECONDS", 0.03):
+            for number in range(count):
+                started = time.perf_counter()
+                self.controller.say(number, f"word {number}")
+                slowest = max(slowest, time.perf_counter() - started)
+                done = self.translator.asked.pop()[2]
+                # Two answers and the time limit come together, from three threads.
+                for text in (f"слово {number}", f"другое {number}"):
+                    timer = threading.Timer(0.03, done, (text,))
+                    timer.daemon = True
+                    timer.start()
+            self.wait_for(lambda: self.chatbox.say.call_count == count and all(len(n) == 2 for n in told.values()))
+            time.sleep(0.1)
+        self.assertEqual([message[0].split()[1] for message in self.sent], [str(n) for n in range(count)])
+        for number, news in told.items():
+            self.assertEqual([bool(reply.sent) for reply in news], [False, True])
+            self.assertEqual([news[1].sent], self.sent[number])
+        self.assertLess(slowest, 0.5, "the window must not wait")
+
+    def test_captions_ask_for_their_own_language(self) -> None:
+        self.controller._check_vrchat = mock.Mock()
+        self.change(vrchat_captions=True, caption_language="ko")
+
+        def push() -> None:
+            self.controller._on_caption(Caption(1, "Hello!", "German", True, time.time(), 1.0, 0.5))
+
+        push()
+        self.assertEqual(self.translator.requests(), [("Hello!", "ko", "caption")])
+        self.translator.answer("안녕!")
+        self.chatbox.caption.assert_called_once_with("안녕!")
+        push()
+        self.change(caption_language="fr")   # the Korean answer is old now
+        self.translator.answer("안녕!")
+        self.assertEqual(self.bridge.caption.emit.call_args.args[0].text, "Hello!")
+        push()
+        self.assertEqual(self.translator.requests(), [("Hello!", "fr", "caption")])
+        self.translator.answer(None)
+        self.chatbox.caption.assert_called_once()   # English is for the person only
+        self.change(caption_language="en")   # the translator still runs for the replies
+        push()
+        self.assertEqual(self.translator.asked, [])
+        self.assertEqual(self.chatbox.caption.call_count, 2)
+
+
+class FakeWindow(QObject):
+    """Has the signals of the real window. Nothing appears on the screen."""
+
+    settings_changed = Signal(object)
+    repair_requested = Signal()
+    say = Signal(int, str)
+    typing = Signal(bool)
+    paused = Signal(bool)
+    closing = Signal()
+    update_wanted = Signal()
+    update_cancelled = Signal()
+    update_check = Signal()
+    restart_wanted = Signal()
+
+    def __init__(self, settings: Settings, journal: mock.Mock) -> None:
+        super().__init__()
+        self.settings = settings
+        for name in ("show_caption", "show_sound", "set_status", "set_level", "set_talking", "show"):
+            setattr(self, name, mock.Mock())
+        self.show_reply_news, self.show_update = journal.show_reply_news, journal.show_update
+
+    def close(self) -> None:
+        self.closing.emit()
+        QApplication.quit()
+
+
+class MainTest(unittest.TestCase):
+    """The whole program with stand-ins for its parts: only the wiring is real."""
+
+    def run_main(self, act, **settings) -> tuple[mock.Mock, Settings]:
+        """Start the program and call act(window, journal, bridge) in it. Gives all calls and the saved settings."""
+        journal, made, problems = mock.Mock(), {}, []
+        journal.updater.launch.return_value = True
+
+        def make_window(settings, *_):
+            made["window"] = FakeWindow(settings, journal)
+            return made["window"]
+
+        def controller(root, settings, bridge):
+            made["bridge"] = bridge
+            return journal.controller
+
+        def begin() -> None:
+            try:
+                act(made["window"], journal, made["bridge"])
+            except Exception as error:   # Qt would only print it
+                problems.append(error)
+                made["window"].close()
+
+        journal.controller.start.side_effect = lambda: app.QTimer.singleShot(0, begin)
+        stop = app.QTimer(interval=10_000, singleShot=True)
+        stop.timeout.connect(QApplication.quit)
+        application = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "settings.json"
+            Settings(**settings).save(path)
+            with (mock.patch.multiple(app, CaptionWindow=make_window, Controller=controller, set_up_log=mock.Mock(),
+                                      mark_started=journal.mark_started, QMessageBox=journal.message,
+                                      is_only_copy=lambda root: True, STARTED_AFTER=20, LOOK_AFTER=60),
+                  mock.patch.object(app, "Updater", side_effect=lambda *a: journal.new_updater(*a) and journal.updater)):
+                stop.start()
+                self.assertEqual(app.main(Path(folder)), 0)
+                self.assertTrue(stop.isActive(), "the program did not close")
+                stop.stop()
+            shiboken6.delete(made["window"])   # and its timers, as at the end of the real program
+            self.assertEqual(problems, [])
+            saved = Settings.load(path)
+            journal.new_updater.assert_called_once_with(Path(folder), __version__, mock.ANY)
+            if journal.mark_started.called:
+                journal.mark_started.assert_called_once_with(Path(folder))
+        del application
+        return journal, saved
+
+    @staticmethod
+    def names(journal: mock.Mock) -> list[str]:
+        return [call[0] for call in journal.mock_calls]
+
+    def test_looks_once_a_day_and_loses_no_settings(self) -> None:
+        early = []
+
+        def act(window, journal, bridge) -> None:
+            window.settings.font_size = 40   # changed by the person just before the look
+            path = journal.new_updater.call_args.args[0] / "settings.json"
+            app.QTimer.singleShot(200, lambda: (early.append(Settings.load(path)), window.close()))
+
+        before = int(time.time())
+        journal, saved = self.run_main(act, update_checked=before - 90_000)   # it marks once, not also when it closes
+        journal.updater.check.assert_called_once_with()
+        journal.mark_started.assert_called_once()
+        self.assertEqual(early, [saved], "saved at once, not only at the end")
+        self.assertGreaterEqual(saved.update_checked, before)
+        self.assertEqual(saved.font_size, 40)
+        self.assertEqual(self.names(journal)[-2:], ["controller.stop", "updater.stop"])
+        journal.updater.launch.assert_not_called()
+
+        for values in (dict(update_checked=before - 3600), dict(check_updates=False)):
+            journal, saved = self.run_main(lambda window, *_: app.QTimer.singleShot(150, window.close), **values)
+            journal.updater.check.assert_not_called()
+            self.assertEqual(saved.update_checked, values.get("update_checked", 0))
+
+    def test_when_a_look_is_due(self) -> None:
+        hour, now = 3600, 1_800_000_000
+        for checked, due in ((0, True), (now - 21 * hour, True), (now - 19 * hour, False), (now, False),
+                             (now + 60, True), (now + 90 * 24 * hour, True)):
+            self.assertIs(app.update_check_due(Settings(update_checked=checked), now), due, checked)
+            self.assertFalse(app.update_check_due(Settings(update_checked=checked, check_updates=False), now))
+
+    def test_a_version_that_waits_is_found_again_at_the_next_start(self) -> None:
+        for state, ignored, again in (("available", "", True), ("ready", "", True), ("available", "1.9.0", True),
+                                      ("available", "2.0.0", False), ("none", "", False), ("error", "", False)):
+            def act(window, journal, bridge) -> None:
+                news = UpdateStatus(state, "2.0.0")
+                journal.updater.check.side_effect = lambda: threading.Thread(target=bridge.update.emit, args=(news,)).start()
+                app.QTimer.singleShot(200, window.close)
+
+            before = int(time.time())
+            journal, saved = self.run_main(act, ignored_update=ignored)
+            journal.updater.check.assert_called_once_with()
+            journal.show_update.assert_called_once()
+            self.assertEqual(app.update_check_due(saved, time.time()), again, (state, ignored))
+            self.assertTrue(again or saved.update_checked >= before)
+
+    def test_the_buttons_and_the_news(self) -> None:
+        news, reply = UpdateStatus("none"), Reply(1, "Hello")
+
+        def act(window, journal, bridge) -> None:
+            journal.new_updater.call_args.args[2](news)
+            bridge.reply.emit(reply)
+            for signal in (window.update_check, window.update_wanted, window.update_cancelled):
+                signal.emit()
+            window.say.emit(3, "Hi")
+            window.close()
+
+        journal, _ = self.run_main(act, check_updates=False)
+        journal.show_update.assert_called_once_with(news)
+        journal.show_reply_news.assert_called_once_with(reply)
+        journal.updater.check.assert_called_once_with(asked=True)
+        journal.updater.download.assert_called_once_with()
+        journal.updater.cancel.assert_called_once_with()
+        journal.controller.say.assert_called_once_with(3, "Hi")
+
+    def test_restart_now_starts_the_update_as_the_very_last_thing(self) -> None:
+        def act(window, journal, bridge) -> None:
+            window.settings.font_size = 33
+            window.restart_wanted.emit()
+
+        journal, saved = self.run_main(act, check_updates=False)
+        self.assertEqual(self.names(journal)[-2:], ["controller.stop", "updater.launch"])
+        self.assertEqual(saved.font_size, 33)
+
+        def broken(window, journal, bridge) -> None:
+            journal.updater.launch.return_value = False
+            window.restart_wanted.emit()
+
+        journal, _ = self.run_main(broken, check_updates=False)
+        journal.message.warning.assert_called_once_with(None, "Voice Captions", app.NOT_UPDATED)
 
 
 class ListeningTest(unittest.TestCase):

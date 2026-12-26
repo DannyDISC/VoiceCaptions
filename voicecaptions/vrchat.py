@@ -136,6 +136,15 @@ def split_text(text: str) -> list[str]:
     return parts
 
 
+def compose(main: str, second: str = "") -> list[str]:
+    """Messages with the words, and the same words in a second language in brackets under them."""
+    main, second = clean(main), clean(second)
+    if not second:
+        return split_text(main)
+    both = f"{main}\n({second})"
+    return [both] if main and fits(both) else split_text(main) + split_text(f"({second})")
+
+
 def reading_time(text: str) -> float:
     return min(max(len(text) / READING_SPEED, MIN_READING), MAX_READING)
 
@@ -175,7 +184,7 @@ def is_listening(host: str, port: int) -> bool:
 class VRChatChatbox:
     """Sends typed messages and captions, never faster than VRChat allows.
 
-    All methods return at once. One thread does the sending.
+    All methods except stop() return at once. One thread does the sending.
     """
 
     def __init__(self, host: str = "127.0.0.1", port: int = 9000) -> None:
@@ -195,12 +204,14 @@ class VRChatChatbox:
         self._thread = threading.Thread(target=self._run, name="vrchat", daemon=True)
         self._thread.start()
 
-    def say(self, text: str) -> None:
-        """Send what the person typed. Always sent, in order."""
-        parts = split_text(text)
+    def say(self, text: str | list[str]) -> None:
+        """Send what the person typed, or the messages of compose(). Always sent, in order."""
+        texts = [text] if isinstance(text, str) else text
+        parts = [part for one in texts for part in split_text(one)]
         with self._wake:
-            self._typed.extend((part, i == 0) for i, part in enumerate(parts))
-            self._wake.notify()
+            if self._running:
+                self._typed.extend((part, i == 0) for i, part in enumerate(parts))
+                self._wake.notify()
 
     def caption(self, text: str) -> None:
         """Send translated words or a sound label. The oldest are dropped when there are too many."""
@@ -222,8 +233,22 @@ class VRChatChatbox:
             self._typing_wanted = bool(on)
             self._wake.notify()
 
+    def close(self) -> list[int]:
+        """The person turned VRChat off: nothing more is sent. Gives for each typed text that waited, or of which
+        only the start was sent, how many messages it still had."""
+        with self._wake:
+            self._running = False
+            waiting: list[int] = []
+            for _, first in self._typed:
+                if first or not waiting:
+                    waiting.append(0)
+                waiting[-1] += 1
+            self._typed.clear()
+            self._wake.notify()
+        return waiting
+
     def stop(self) -> None:
-        """Hide the typing dots and stop. Messages that still wait are not sent."""
+        """Hide the typing dots and stop. A typed message that is due now still leaves, the others do not."""
         with self._wake:
             self._running = False
             self._wake.notify()
@@ -245,10 +270,13 @@ class VRChatChatbox:
     def _step(self) -> bool:
         """Wait for the next thing to do, and do it. False when it is time to stop."""
         with self._wake:
-            if not self._running:
+            running = self._running
+            if not running:
+                self._captions.clear()
+                self._typing_wanted = self._typing_sent  # the dots are hidden at the very end
+            job, wait = self._next_job(time.monotonic())
+            if job is None and not running:
                 return False
-            now = time.monotonic()
-            job, wait = self._next_job(now)
             if job is None:
                 self._wake.wait(wait)
                 return True
@@ -288,7 +316,8 @@ class VRChatChatbox:
         self._next_part_at = now + reading_time(text)
         if kind == "typed":
             with self._wake:
-                self._typed.popleft()
+                if self._typed:  # not after close()
+                    self._typed.popleft()
             self._caption_at = now + max(OWN_WORDS, 2 * reading_time(text))
         else:
             self._caption_at = now + CAPTION_GAP

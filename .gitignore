@@ -11,4 +11,5 @@
 /settings.json
 /log.txt*
 /crash.txt
+/update/
 __pycache__/

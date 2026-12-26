@@ -13,7 +13,7 @@ sys.path[:0] = [str(ROOT / "libs"), str(ROOT)]
 from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtGui import QFontDatabase  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 from voicecaptions.events import Caption  # noqa: E402
 from voicecaptions.languages import CAPTION_LANGUAGES  # noqa: E402
@@ -35,8 +35,8 @@ FILES = (
 
 
 class CaptionLanguages(unittest.TestCase):
-    def make(self, language="en"):
-        settings = Settings(language="de", caption_language=language, on_top=False)
+    def make(self, language="en", **more):
+        settings = Settings(language="de", caption_language=language, on_top=False, **more)
         window = CaptionWindow(settings, {"de": "German", "fr": "French"}, [], lambda: [])
         window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
         window.resize(400, 440)
@@ -53,6 +53,7 @@ class CaptionLanguages(unittest.TestCase):
         self.assertTrue(w.translation_notice.isHidden())
         w.open_settings()
         self.assertTrue(settings.translation.isHidden())
+        self.assertTrue(settings.translator.isHidden())
         self.assertTrue(settings.repair.isHidden())
         changed = []
         w.settings_changed.connect(lambda s: changed.append((s.language, s.caption_language)))
@@ -132,6 +133,139 @@ class CaptionLanguages(unittest.TestCase):
             page.area.verticalScrollBar().setValue(page.area.verticalScrollBar().maximum())
             self.assertFalse(page.search.visibleRegion().isEmpty())
             page.back.emit()
+
+    def test_replies_alone_need_the_translator_too(self):
+        w = self.make(reply_translate=True, reply_language="ru")
+        page = w.settings_page
+        w.set_status("translation", "missing", FILES.replace("Showing English for now. ", ""))
+        self.assertIn("Your own words are sent for now.", w.translation_notice.text())
+        self.assertNotIn("English", w.translation_notice.text())
+        self.assertIn("Settings", w.translation_notice.text())
+        w._open_over(w.replies_page)
+        app.processEvents()
+        row = w.replies_page.translator
+        self.assertTrue(row.isVisible())
+        self.assertIn("needs files", row.note)
+        QTest.mouseClick(row, Qt.MouseButton.LeftButton)       # the way to the download
+        self.assertIs(w.pages.currentWidget(), page)
+        app.processEvents()
+        self.assertTrue(page.translator.isVisible())
+        self.assertIn("Tencent on Hugging Face, 1.35 GB", page.translation.text())
+        self.assertIn("Your own words are sent for now.", page.translation.text())
+        words = " ".join(label.text() for label in page.translator.findChildren(QLabel))
+        for size in ("1.38 GB", "1.7 GB of graphics memory"):
+            self.assertIn(size, words)
+        self.assertFalse(page.repair.visibleRegion().isEmpty())
+        requested = []
+        w.repair_requested.connect(lambda: requested.append(True))
+        QTest.mouseClick(page.repair, Qt.MouseButton.LeftButton)
+        self.assertEqual(requested, [True])
+        w.set_status("translation", "ready", "")
+        self.assertTrue(w.translation_notice.isHidden())
+        self.assertFalse(row.isVisibleTo(w.replies_page))
+        self.assertEqual(page.translation.text(), "The translator is ready.")
+        self.assertTrue(page.repair.isHidden())
+
+    def test_both_users_are_named(self):
+        w = self.make("ko", reply_translate=True, reply_language="ru")
+        for state in ("checking", "downloading", "waiting", "error", "missing"):
+            w.set_status("translation", state, "Please wait." if state == "waiting" else "")
+            for text in (w.translation_notice.text(), w.settings_page.translation.text()):
+                self.assertEqual(text.count("Showing English for now."), 1, state)
+                self.assertEqual(text.count("Your own words are sent for now."), 1, state)
+            self.assertEqual(w.settings_page.repair.isHidden(), state not in ("error", "missing"))
+        w._change("caption_language", "en")        # one of them is left
+        self.assertNotIn("English", w.translation_notice.text())
+        self.assertIn("Your own words", w.translation_notice.text())
+        w._change("caption_language", "ko")
+        w._change("vrchat", False)                 # without VRChat nobody types a reply
+        self.assertIn("English", w.translation_notice.text())
+        self.assertNotIn("Your own words", w.translation_notice.text())
+        w._change("caption_language", "en")
+        self.assertTrue(w.translation_notice.isHidden())
+        self.assertTrue(w.settings_page.translator.isHidden())
+
+    def test_a_new_language_keeps_the_state_of_the_running_translator(self):
+        w = self.make("ko")
+        w.set_status("translation", "ready", "")
+        w._change("caption_language", "fr")        # the same translator does this one: no news will come
+        self.assertTrue(w.translation_notice.isHidden())
+        self.assertIn("French", w.settings_page.translation.text())
+        w._change("caption_language", "en")
+        w._change("caption_language", "fr")        # it starts anew
+        self.assertIn("Checking", w.translation_notice.text())
+
+    def test_the_translator_card_moves_nothing_under_the_pointer(self):
+        w = self.make(reply_translate=True, reply_language="ru")
+        w.set_status("translation", "missing", FILES)
+        for size in ((400, 440), (900, 600)):
+            w.resize(*size)
+            w.open_settings()
+            QTest.qWait(20)
+            page = w.settings_page
+            row = page.switches["vrchat"]
+            page.area.verticalScrollBar().setValue(row.mapTo(page.content, QPoint()).y() - 60)
+            app.processEvents()
+            place = row.mapTo(w, QPoint()).y()
+            for on in (False, True):
+                QTest.mouseClick(row, Qt.MouseButton.LeftButton)
+                QTest.qWait(20)
+                self.assertEqual(w.settings.vrchat, on)
+                self.assertEqual(page.translator.isHidden(), not on)
+                self.assertAlmostEqual(row.mapTo(w, QPoint()).y(), place, delta=2)
+                w.set_status("translation", "waiting", "")
+            sounds = page.switches["sounds"]       # any other switch leaves the page where it is
+            w.set_status("translation", "missing", FILES)
+            QTest.qWait(20)
+            page.area.ensureWidgetVisible(sounds)
+            value = page.area.verticalScrollBar().value()
+            sounds.click()
+            QTest.qWait(20)
+            self.assertEqual(page.area.verticalScrollBar().value(), value)
+            w.settings_page.back.emit()
+
+    def test_news_of_the_translator_does_not_move_the_settings(self):
+        w = self.make("fr", reply_translate=True, reply_language="ru")
+        w.set_status("translation", "missing", FILES)
+        for size in ((400, 440), (900, 600)):
+            w.resize(*size)
+            w.open_settings()
+            QTest.qWait(20)
+            page = w.settings_page
+            row = page.switches["vrchat"]
+            page.area.verticalScrollBar().setValue(row.mapTo(page.content, QPoint()).y() - 60)
+            app.processEvents()
+            place = row.mapTo(w, QPoint()).y()
+            for state, message in (("missing", FILES), ("missing", FILES), ("checking", ""), ("error", FILES), ("missing", "")):
+                w.set_status("translation", state, message)       # also the same again, as after each change of a language
+                QTest.qWait(20)
+                self.assertAlmostEqual(row.mapTo(w, QPoint()).y(), place, delta=2, msg=(size, state))
+            # A person who pressed the button there sees the answer.
+            page.area.ensureWidgetVisible(page.repair, 0, 20)
+            app.processEvents()
+            QTest.mouseClick(page.repair, Qt.MouseButton.LeftButton)
+            w.set_status("translation", "error", FILES * 2)
+            QTest.qWait(20)
+            self.assertEqual(page.repair.visibleRegion().boundingRect().height(), page.repair.height())
+            w.set_status("translation", "missing", FILES)
+            w.settings_page.back.emit()
+
+    def test_captions_keep_room_in_the_lowest_window(self):
+        w = self.make("fr", reply_translate=True, reply_language="ru")
+        w.set_status("translation", "missing", FILES)
+        self.assertTrue(w.translation_notice.isVisible())
+        w.set_status("notice", "error", "VRChat did not get your message. Open VRChat, then turn on OSC there: "
+                                        "Action Menu, Options, OSC, Enabled.")
+        app.processEvents()
+        self.assertFalse(w.translation_notice.isVisible())
+        self.assertGreaterEqual(w.view.height(), 60)
+        w.open_settings()
+        QTest.qWait(20)
+        self.assertFalse(w.settings_page.repair.visibleRegion().isEmpty())     # Settings still shows the way
+        w.settings_page.back.emit()
+        w.set_status("notice", "ok", "")
+        app.processEvents()
+        self.assertTrue(w.translation_notice.isVisible())
 
     def test_progress_and_errors_do_not_replace_speech_status(self):
         w = self.make("fr")

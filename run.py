@@ -1,6 +1,5 @@
 """Starts Voice Captions. Normally you open "Voice Captions.exe", which runs this."""
 
-import ctypes
 import queue
 import re
 import sys
@@ -12,6 +11,7 @@ ROOT = Path(__file__).resolve().parent
 
 
 def show_error(text: str) -> None:
+    import ctypes  # not at the top: updater.repair() below must work without it
     ctypes.windll.user32.MessageBoxW(None, text, "Voice Captions", 0x10)
 
 
@@ -115,6 +115,9 @@ def repair_dialog(files: list) -> bool:
 
     timer.timeout.connect(poll)
     start.clicked.connect(begin)
+    # After an update: this version works, but it waits for the person now. So the old one must not come back yet.
+    from voicecaptions import updater
+    QTimer.singleShot(1000, dialog, lambda: updater.mark_started(ROOT, asking=True))
     try:
         return dialog.exec() == QDialog.DialogCode.Accepted
     finally:
@@ -123,6 +126,11 @@ def repair_dialog(files: list) -> bool:
 
 
 def restore_app() -> int:
+    if len(str(ROOT)) > 190:  # Windows opens no DLL with a path of more than about 250 letters
+        show_error(f"The path of this folder is too long for Windows ({len(str(ROOT))} letters).\n\n"
+                   "Move the whole folder to a place with a shorter path, for example your Desktop. "
+                   "Then open Voice Captions again.")
+        return 1
     show_error("Voice Captions is missing or cannot open some program files.\n\n"
                "Close other copies. Unzip the full VoiceCaptions.zip again, then open Voice Captions.")
     return 1
@@ -130,9 +138,17 @@ def restore_app() -> int:
 
 def main() -> int:
     sys.path[:0] = [str(ROOT / "libs"), str(ROOT)]
+    try:
+        # First of all: while an update is not finished, the other files can be from two versions.
+        from voicecaptions import updater
+        if updater.repair(ROOT, show_error):
+            return 0
+    except ImportError:
+        return restore_app()
     if Path(sys.executable).name.lower().startswith("python"):
         # Its own button in the taskbar, not one shared with other Python programs.
         # The exe must not do this: its button would no longer belong to its shortcut.
+        import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("VoiceCaptions")
     try:
         import setup

@@ -155,7 +155,7 @@ def _download(path: Path, item: _File, status: _Status, stop: threading.Event) -
     if have:
         headers["Range"] = f"bytes={have}-"
     request = urllib.request.Request(item.url, headers=headers)
-    status("downloading", f"Downloading {path.name}… English captions are on.")
+    status("downloading", f"Downloading {path.name}…")
     _check(stop)
     try:
         response = urllib.request.build_opener(_HTTPS()).open(request, timeout=20)
@@ -187,7 +187,7 @@ def _download(path: Path, item: _File, status: _Status, stop: threading.Event) -
                 out.write(chunk)
                 if time.monotonic() - last >= 0.3 or have == item.size:
                     last = time.monotonic()
-                    status("downloading", f"{path.name}\n{have * 100 // item.size}% downloaded. English captions are on.")
+                    status("downloading", f"{path.name}\n{have * 100 // item.size}% downloaded.")
     _check(stop)
     if have != item.size:
         raise _Problem("The download stopped early. You can continue it.")
@@ -205,7 +205,7 @@ _lock = threading.Lock()
 
 def _prepare(root: Path, status: _Status, stop: threading.Event, download: bool) -> bool:
     _check(stop)
-    status("checking", "Checking the translator. English captions are on.")
+    status("checking", "Checking the translator.")
     folder = runtime_dir(root)
     for name, digest in _VC.items():
         if _good(folder / name, digest, stop):
@@ -229,13 +229,13 @@ def _prepare(root: Path, status: _Status, stop: threading.Event, download: bool)
     if needed and (not download or not _offered.get(root, set()).issuperset(needed.values())):
         _offered[root] = set(needed.values())
         files = "\n".join(f"{path.name}\n{item.description}" for path, item in needed.items())
-        status("missing", f"English captions are on. These downloads add translation.\n{files}")
+        status("missing", f"The translator needs these downloads.\n{files}")
         return False
 
     for path, item in needed.items():
         _download(path, item, status, stop)
     if repair:
-        status("checking", "Setting up the translator. English captions are on.")
+        status("checking", "Setting up the translator.")
         with zipfile.ZipFile(archive) as z:
             for name in repair:
                 _check(stop)
@@ -263,5 +263,5 @@ def prepare(root: Path, status: _Status, stop: threading.Event, *, download: boo
     except (KeyError, zipfile.BadZipFile):
         message = "The translator ZIP could not be opened."
     if not stop.is_set():
-        status("error", f"{message} English captions are on. Try again.")
+        status("error", f"{message} Try again.")
     return False

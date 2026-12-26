@@ -1,11 +1,12 @@
 # Voice Captions
 
 Live captions for any voice on your PC, plus labels for sounds such as burps, farts and laughs.
-It works with VRChat, Discord, YouTube, games and other programs. Everything runs on your own PC.
-Voice and translation stay on your PC. Sharing captions with VRChat and XSOverlay is optional.
+It works with VRChat, Discord, YouTube, games and other programs. You can type replies for VRChat, also in another language.
+The speech AI and the translator run on your own PC. Sound and captions stay there, unless you turn on sharing captions with VRChat.
 
-> **This is a dev version (1.2.0-dev), not a finished program.** It was tested on only one PC:
-> AMD Radeon RX 7900 XT, AMD Ryzen 7 7800X3D, Windows 11. NVIDIA and Intel should work, but **nobody has tested them yet**.
+> **This is a dev version (1.3.0-dev), not a finished program.** Until now it ran on only two PCs: one with
+> AMD Radeon RX 7900 XT, AMD Ryzen 7 7800X3D and Windows 11, and the PC of a tester with **NVIDIA GeForce RTX 4090** and a modern
+> **Intel** processor. Others should work, but **nobody has tested them yet**.
 > If you try it, please [tell us how it went](#help-to-test).
 
 **New PC?** First do the steps in [Get it from GitHub](#get-it-from-github), near the end of this page.
@@ -15,8 +16,8 @@ Voice and translation stay on your PC. Sharing captions with VRChat and XSOverla
 | Part | What should work |
 |---|---|
 | Windows | Windows 11, 64-bit |
-| Graphics card | A card with Vulkan and a new driver. **NVIDIA** GeForce RTX 30, 40 and 50 (newer ones probably too), **AMD** Radeon RX, **Intel** Arc. Tested until now: only the RX 7900 XT. |
-| Graphics memory | 1 GB free for the **Fast** AI, 4 GB free for the **Best** AI. In VR, use **Fast** if the card has 8 GB or less. |
+| Graphics card | A card with Vulkan and a new driver. **NVIDIA** GeForce RTX 30, 40 and 50 (newer ones probably too), **AMD** Radeon RX, **Intel** Arc. Tested until now: RX 7900 XT and RTX 4090. |
+| Graphics memory | 1 GB free for the **Fast** AI, 4 GB free for the **Best** AI. Other languages than English need about 1.7 GB more. In VR, use **Fast** if the card has 8 GB or less. |
 | Processor | **Every AMD Ryzen. Intel Core from 2013 or newer, and Core Ultra.** Some old or cheap ones (many Pentium and Celeron) cannot run it. The program tells you. |
 
 The program chooses the fastest graphics card and the AI size by itself. Graphics chips inside the processor may work, but
@@ -42,7 +43,7 @@ Leave **Spoken language** on **Auto** if people speak different languages.
 English is the default. It works without the extra translator.
 For another language, the app checks its files. If anything is missing, look in Settings.
 **Download and repair** shows progress and gets only the files listed above the button.
-The first download is about 1.38 GB. It can continue after an interruption.
+The first download is about 1.38 GB. It can continue after an interruption. Captions and [replies](#translate-your-replies) use the same files.
 Keep the small engine ZIP so the app can repair missing translator files offline.
 
 Dim words can appear in English while someone is speaking. The finished line changes to your language.
@@ -55,7 +56,7 @@ The chatbox gets the translation and the original swear words. The model can sti
 Translation is experimental. It uses the English caption even when a person already speaks your chosen language.
 A name, a number or slang can come out wrong. A language being listed does not mean it has been tested.
 In a short text test, the translator alone used about 1.7 GB of extra graphics memory on a Radeon RX 7900 XT.
-Switch back to English to stop it.
+It runs only while captions or replies need it. To stop it, switch captions back to English and turn off **Translate my replies**.
 
 ## Use it in VRChat
 
@@ -72,6 +73,28 @@ unless you choose **VRChat** in **What to listen to**.
 The words show above your head, like your own message. Swear words and wrong translations are sent too.
 **Ask the people first.** VRChat's rules or the law in your country can forbid sharing what they say.
 
+## Translate your replies
+
+You type in your own language, and the VRChat chatbox shows your words in another one. This is off until you turn it on.
+
+1. Press **Translate: off** at the reply box. Turn on **Translate my replies** and choose a language, for example **Russian**.
+2. If you like, turn on **Also show a second language**, for example English. It comes in brackets under the first one,
+   so more people understand you.
+3. Type and press Enter. The first time, the translator needs its files: see [Choose a caption language](#choose-a-caption-language).
+
+| You see | It means |
+|---|---|
+| **Translating** | The translator is still working. Nothing was sent yet. |
+| **You typed** | Your own words. The line above it is what was sent to VRChat. |
+| **It means** | The sent words, translated back to your caption language. So you can notice a wrong translation. |
+| **Not translated. Your own words were sent.** | The translation did not work, or it took longer than 7 seconds. |
+| **The second language did not work.** | Only the first language was sent. |
+| **Sent in 2 parts** | It was too long for one message. The parts show one after the other. |
+| **Partly sent** | VRChat was turned off in Settings while a long message was sent. |
+
+**Translations can be wrong.** A sentence can get another meaning, or sound rude. **It means** shows many mistakes, but not all.
+Short, simple sentences without slang work best. Languages that few people speak come out wrong more often, even in easy sentences.
+
 ## Use it in VR with XSOverlay
 
 1. Start SteamVR and XSOverlay.
@@ -82,6 +105,28 @@ Do not minimise the window, or XSOverlay may not be able to show it.
 Sounds also show as a small pop-up in VR. You can turn that off in Settings.
 
 **If VR gets slow:** Settings > AI size > **Fast**. It uses about 1 GB of graphics memory, not 4 GB.
+
+## Updates
+
+Shortly after the start, Voice Captions asks GitHub if there is a new version. A bar in the window tells you.
+It asks once a day, and at each start while a new version waits for you.
+**Nothing is downloaded or changed until you press Update.**
+
+- **Update** downloads the new version (about 90 MB) and checks it. **Restart now** closes the program and opens the new version
+  after a few seconds. Your settings and the big AI files stay.
+- **Later** hides the bar until the next start.
+- **Ignore** hides this version for good. To get it later, press **Settings > Updates > Check now**.
+- **If the new version does not start, your old version comes back by itself**, and the program tells you.
+- **To turn it off:** **Settings > Updates > Look for updates**. **Check now** still works then.
+
+GitHub sees the internet address of your PC, as every website does. Nothing else about you or your PC is sent.
+
+An update replaces the files of the program, also those that you changed yourself. If you choose **Later**, or if an update does not work,
+the download can stay in the folder `update`. The next good update deletes it.
+
+**Versions before 1.3.0-dev cannot do this.** Update them by hand once: close Voice Captions, download the new **VoiceCaptions.zip**,
+extract it, and copy everything from the new folder **VoiceCaptions** into your old one. Choose **Replace the files in the destination**.
+Your settings and the big AI files stay.
 
 ## What the captions mean
 
@@ -97,7 +142,8 @@ Swear words are not hidden.
 
 ## Good to know
 
-- Voice Captions does not save sound or captions.
+- Voice Captions does not save sound, captions or what you type.
+- It uses the internet only for downloads that you start, and to look for a new version. VRChat sends your chatbox to the people near you.
 - Captions can be wrong, sometimes also without a (?). Do not use them for medical or emergency talk.
 - When people talk at the same time, you often get only the loudest person. It does not show who talks.
 - When people answer each other very fast in two languages, the words of one of them can be missing.
@@ -122,11 +168,14 @@ Swear words are not hidden.
 | "There is not enough graphics memory" | Close other games and programs, or choose **Settings > AI size > Fast**. |
 | A laptop uses the slow graphics chip | **Windows Settings > System > Display > Graphics**: add `whisper-server.exe` (in the folder `engine\bin\Release`) and choose **High performance**. Then close Voice Captions and open it again. |
 | VRChat does not show my text | Turn on OSC in VRChat (see above). |
-| Something else | `log.txt` in this folder has the errors. If the program did not open, look for `crash.txt`. They never have words that people said. But they can have a name, for example the name of your headset. Delete names before you send them. |
+| "The path of this folder is too long" | Move the whole folder to a place with a shorter path, for example your Desktop. |
+| "The update did not work. Your old version is back." | Restart your PC, then choose **Settings > Updates > Check now**. Or [update by hand](#updates). |
+| Something else | `log.txt` in this folder has the errors. If the program did not open, look for `crash.txt`. They never have words that people said or typed. But they can have a name, for example the name of your headset. Delete names before you send them. |
 
 ## Help to test
 
-Every report helps, also "it works". We most need **NVIDIA RTX 30, 40 and 50**, **Intel** processors, and **laptops**.
+Every report helps, also "it works". We most need **NVIDIA RTX 30 and 50**, **Intel Arc**, other **AMD** cards, and **laptops**.
+Do you speak another language? Then please tell us which translations are wrong.
 
 1. In the program, open **Settings**, go to **About** at the end, and press **Copy PC info**.
    It has your Windows, processor, graphics card, driver and AI size. It has no names and no captions.
@@ -148,7 +197,7 @@ Google, Microsoft, Tencent, NVIDIA, AMD or Intel. The code was written with the 
 |---|---|---|
 | Whisper large-v3 and medium (speech AI) | OpenAI, files from the whisper.cpp project | MIT |
 | whisper.cpp, between 1.8.3 and 1.8.4 (runs the AI on the graphics card) | ggml-org, built by the Lemonade project | MIT |
-| Optional Hy-MT3-1.8B Q4_K_M (caption translation) | Tencent | Apache 2.0 |
+| Optional Hy-MT3-1.8B Q4_K_M (translation) | Tencent | Apache 2.0 |
 | Optional llama.cpp b13368 (runs the translator) | ggml-org | MIT and third-party notices |
 | ONNX Runtime (runs the two small AIs; its usage reports to Microsoft are turned off) | Microsoft | MIT |
 | YAMNet (sound labels) | Google, converted by audiomagic | Apache 2.0 |
@@ -166,6 +215,8 @@ You do not need to install Python.
 3. Open **Voice Captions.exe** and choose **Download and repair** to get the two speech models (about 3.6 GB).
    Wait for the app to finish. If the download stops, try again to continue it.
 
+Later, the app can [update itself](#updates).
+
 In step 3, Windows may show a warning, because these files have no paid signature.
 Choose **More info > Run anyway**, or **Run**. If Windows says **Smart App Control** blocked it,
 there is no such button. The program cannot run on that PC while Smart App Control is on.
@@ -177,3 +228,5 @@ You need Python 3.12 from python.org.
 1. Double click **Download Files.bat**. It gets all parts (about 3.8 GB).
 2. Run `py -3.12 tools/make_exe.py`. It makes **Voice Captions.exe** and the folder `python`.
    With a file name behind it, such as `VoiceCaptions.zip`, it also makes the zip for a release.
+
+A folder with `.git` in it does not update itself. Use git there.

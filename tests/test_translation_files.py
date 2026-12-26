@@ -75,7 +75,8 @@ class TranslationFilesTests(unittest.TestCase):
         self.get.assert_not_called()
         state, message = self.events[-1]
         self.assertEqual(state, "missing")
-        for text in ("English", files.MODEL_NAME, files.ZIP_NAME, "Tencent", "Hugging Face",
+        self.assertNotRegex("".join(text for _, text in self.events), "(?i)caption|english")
+        for text in (files.MODEL_NAME, files.ZIP_NAME, "Tencent", "Hugging Face",
                      "1.35 GB", "30.7 MB", "GitHub", "MIT", "Apache 2.0"):
             self.assertIn(text, message)
         self.get.side_effect = [reply(self.zip_data), reply(self.model_data)]
@@ -207,7 +208,8 @@ class TranslationFilesTests(unittest.TestCase):
         self.assertEqual(state, "error")
         self.assertNotIn(str(self.root), message)
         self.assertNotIn("secret", message)
-        self.assertIn("English", message)
+        self.assertNotIn("English", message)
+        self.assertIn("Try again", message)
 
     def test_unsafe_redirect_rejected(self):
         with self.assertRaises(files._Problem):

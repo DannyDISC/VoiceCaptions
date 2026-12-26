@@ -24,8 +24,8 @@ from PySide6.QtWidgets import (  # noqa: E402
     QAbstractButton, QApplication, QComboBox, QDialog, QLabel, QWidget,
 )
 
-from voicecaptions import ui  # noqa: E402
-from voicecaptions.events import Caption, SoundEvent, Source  # noqa: E402
+from voicecaptions import __version__, ui  # noqa: E402
+from voicecaptions.events import Caption, Reply as News, SoundEvent, Source  # noqa: E402
 from voicecaptions.settings import Settings  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -75,8 +75,8 @@ class WindowCase(unittest.TestCase):
         self.windows.append(window)
         window.changes = []
         window.settings_changed.connect(lambda s: window.changes.append(s))
-        window.said = []
-        window.say.connect(window.said.append)
+        window.said, window.ids = [], []
+        window.say.connect(lambda id, text: (window.ids.append(id), window.said.append(text)))
         window.typed = []
         window.typing.connect(window.typed.append)
         pump()
@@ -539,18 +539,20 @@ class Reply(WindowCase):
         self.assertEqual(w.said, ["Hello there", "Second"])
         self.assertEqual(w.view.lines(), ["Hello there", "Second"])
         self.assertEqual(w.typed, [True, False, True, False])
+        self.assertEqual(w.ids, [1, 2])
 
     def test_a_reply_that_did_not_arrive_stays_marked(self):
         w = self.make()
-        answer = ["ok"]
-        w.say.connect(lambda _: w.set_status("notice", answer[0], "VRChat did not get your message."))
+        w.say.connect(lambda id, text: w.show_reply_news(News(id, text, text, delivered=text != "second")))
         w._send_reply("first")
-        answer[0] = "error"
         w._send_reply("second")
+        w.set_status("notice", "error", "VRChat did not get your message.")
         w.set_status("notice", "ok", "")    # the red bar goes away after some seconds
-        self.assertEqual([(line.text, line.tag) for line in w.view._lines], [("first", "You"), ("second", "Not sent")])
+        self.assertEqual([(line.text, line.tag, line.alert, line.notes) for line in w.view._lines],
+                         [("first", "You", False, []), ("second", "Not sent", True, [])])
+        w._send_reply("third")
         w.set_status("notice", "error", "VRChat does not get your captions.")   # not about a reply
-        self.assertEqual(w.view._lines[0].tag, "You")
+        self.assertEqual([line.tag for line in w.view._lines], ["You", "Not sent", "You"])
 
     def test_empty_text_is_not_sent(self):
         w = self.make()
@@ -611,6 +613,8 @@ class Reply(WindowCase):
         w.reply.edit.setPlainText("a\nb\nc\nd\ne\nf")
         self.assertTrue(one < two < w.reply.edit.height())
         self.assertLess(w.reply.edit.height(), 2 * two)
+        row = QFontMetrics(w.reply.edit.font()).lineSpacing()
+        self.assertAlmostEqual(w.reply.edit.viewport().height(), 3 * row, delta=2)    # no half row under the third
         w.reply.edit.clear()
         self.assertEqual(w.reply.edit.height(), one)
 
@@ -642,6 +646,626 @@ class Reply(WindowCase):
         self.assertTrue(w.settings_page.switches["vrchat_captions"].isEnabled())
 
 
+class ReplyLines(WindowCase):
+    """What happens to a reply while it is translated. The news has the number of its line."""
+
+    RUSSIAN = {"reply_translate": True, "reply_language": "ru"}
+
+    @staticmethod
+    def notes(line) -> list[str]:
+        return [re.sub("[\u2068\u2069]", "", text) for text, _ in line.notes]
+
+    def test_from_waiting_to_the_meaning_in_one_line(self):
+        w = self.make(**self.RUSSIAN)
+        w._send_reply("Where are you?")
+        w.show_caption(caption(1, "Here."))
+        line = w.view._lines[0]
+        w.show_reply_news(News(1, "Where are you?"))
+        self.assertEqual((line.text, line.tag, line.live, line.notes), ("Where are you?", "Translating", True, []))
+        w.show_reply_news(News(1, "Where are you?", "Где ты?", "Russian"))
+        self.assertEqual((line.text, line.tag, line.live), ("Где ты?", "You", False))
+        self.assertEqual(self.notes(line), ["You typed: Where are you?"])
+        height = line.height
+        w.show_reply_news(News(1, "Where are you?", "Где ты?", "Russian", meaning="Where are you now?"))
+        self.assertEqual(self.notes(line), ["You typed: Where are you?", "It means: Where are you now?"])
+        self.assertGreater(line.height, height)
+        self.assertEqual(len(line.small), 2)
+        self.assertEqual(w.view.lines(), ["Где ты?", "Here."])
+
+    def test_without_translation_nothing_ever_looks_unfinished(self):
+        w = self.make()
+        tags = []
+        w.say.connect(lambda *_: tags.append((w.view._lines[-1].tag, w.view._lines[-1].live)))
+        w._send_reply("Hi")
+        w.show_reply_news(News(1, "Hi", "Hi"))
+        self.assertEqual(tags, [("You", False)])
+        self.assertEqual(w.view._lines[0].notes, [])
+
+    def test_a_failure_and_parts_are_told_in_words(self):
+        w = self.make(**self.RUSSIAN)
+        for text in ("one", "two", "three four", "five"):
+            w._send_reply(text)
+        w.show_reply_news(News(1, "one", "one", failed=True))
+        w.show_reply_news(News(2, "two", "два", "Russian", parts=2))
+        w.show_reply_news(News(3, "three four", "three\nfour", failed=True, parts=2))   # split between two words
+        w.show_reply_news(News(4, "five", "пять", "Russian", failed=True, delivered=False, parts=3))
+        self.assertEqual([self.notes(line) for line in w.view._lines], [
+            ["Not translated. Your own words were sent."], ["You typed: two", "Sent in 2 parts"],
+            ["Not translated. Your own words were sent.", "Sent in 2 parts"], ["You typed: five"]])
+        self.assertEqual([line.tag for line in w.view._lines], ["You", "You", "You", "Not sent"])
+        self.assertTrue(w.view._lines[0].notes[0][1])
+        w.show_reply_news(News(1, "one", "раз", "Russian", second_failed=True))
+        w.show_reply_news(News(2, "two", "два", "Russian", delivered=False, parts=3, unsent=2))
+        self.assertEqual([self.notes(line) for line in w.view._lines[:2]], [
+            ["The second language did not work. Only the first one was sent.", "You typed: one"],
+            ["VRChat was turned off here. It got 1 of 3 parts.", "You typed: two"]])
+        self.assertEqual([line.tag for line in w.view._lines], ["You", "Partly sent", "You", "Not sent"])
+
+    def test_words_that_are_there_in_brackets_are_not_said_again(self):
+        w = self.make(**self.RUSSIAN, reply_second=True)
+        w._send_reply("Hello there")
+        w.show_reply_news(News(1, "Hello there", "Привет\n(Hello there)", "Russian", meaning="Hi"))
+        self.assertEqual(self.notes(w.view._lines[0]), ["It means: Hi"])
+        w.show_reply_news(News(1, "Hello there", "Привет\n(Hello, you there)", "Russian"))
+        self.assertEqual(self.notes(w.view._lines[0]), ["You typed: Hello there"])
+        w._send_reply("Привет")     # typed in the first language already
+        w.show_reply_news(News(2, "Привет", "Привет\n(Hello)"))
+        self.assertEqual(self.notes(w.view._lines[1]), [])
+
+    def test_news_does_not_move_the_older_lines_that_are_read(self):
+        w = self.make(**self.RUSSIAN)
+        view = w.view
+        self.fill(w, 20)
+        w._send_reply("first")
+        self.fill(w, 20, start=100)
+        w._send_reply("last")
+        view.verticalScrollBar().setValue(view.verticalScrollBar().value() - 200)
+        pump()
+        self.assertFalse(view.following)
+        reading = next(line for line in view._lines if view._y(line) >= 0)
+        y = view._y(reading)
+        for number, text in ((1, "first"), (2, "last")):     # one line above the place, one below it
+            for sent, meaning in (("", ""), ("раз два три " * 20, "one two " * 40)):
+                w.show_reply_news(News(number, text, sent, "Russian", meaning=meaning))
+                pump()
+                self.assertAlmostEqual(view._y(reading), y, delta=1)
+                self.assertFalse(view.following)
+        self.assertIs(w.focusWidget(), w.reply.edit)
+
+    def test_news_after_clear(self):
+        w = self.make(**self.RUSSIAN)
+        w._send_reply("one")
+        w._send_reply("two")
+        w.view.clear()
+        w.show_reply_news(News(1, "one", "раз", "Russian"))
+        self.assertEqual(w.view.lines(), [])
+        w.view._undo_clear()
+        self.assertEqual([(line.text, line.live) for line in w.view._lines], [("раз", False), ("two", True)])
+        w.view.clear()
+        w.view._forget_cleared()
+        w.show_reply_news(News(2, "two", "два", "Russian"))     # the line is gone and stays away
+        self.assertEqual(w.view.lines(), [])
+
+    def test_waiting_ends_only_with_news(self):
+        w = self.make(**self.RUSSIAN)
+        w._send_reply("one")
+        w.view._lines[0].updated -= 2 * ui.STALE
+        w.view._settle_stale()
+        self.assertTrue(w.view._lines[0].live)
+
+    def test_two_directions_in_one_reply(self):
+        w = self.make(400, 700, reply_translate=True, reply_language="ar", reply_second=True)
+        w._send_reply("Where are you?")
+        w.show_reply_news(News(1, "Where are you?", "أين أنت؟\n(Where are you?)", "Arabic", meaning="أين أنت؟"))
+        line = w.view._lines[0]
+        self.assertEqual(line.text, "أين أنت؟\u2028(Where are you?)")     # what is copied has no hidden marks
+        layout = line.layout
+        self.assertEqual(layout.lineCount(), 2)
+        for index in range(2):
+            self.assertGreaterEqual(layout.lineAt(index).x(), 0)
+        # The brackets stay outside of the words, also under Arabic.
+        row = layout.lineAt(1)
+        start = layout.text().index("(")
+        places = [row.cursorToX(start + offset) for offset in range(len("(Where"))]
+        places = [place[0] if isinstance(place, tuple) else place for place in places]
+        self.assertEqual(places, sorted(places))
+
+    def test_long_replies_fit_at_every_width_and_size(self):
+        words = "Всем привет! Я глухой, поэтому читаю ваши слова с помощью программы. " * 8
+        for width in (400, 900):
+            for size in (14, 26, 72):
+                w = self.make(width, 600, font_size=size, **self.RUSSIAN)
+                w._send_reply("hello " * 80 + "x" * 200)
+                w.show_reply_news(News(1, "hello " * 80 + "x" * 200, words, "Russian", parts=5, meaning="hi " * 200))
+                w.show_caption(caption(1, "Next."))
+                first, second = w.view._lines
+                _, left, room = w.view._column()
+                bottom = 0.0
+                for layout, place in [(first.layout, 0.0), *first.small]:
+                    self.assertGreaterEqual(place, bottom)
+                    for index in range(layout.lineCount()):
+                        row = layout.lineAt(index)
+                        self.assertLessEqual(row.naturalTextWidth(), room + 1)
+                        bottom = place + row.y() + row.height()
+                above = w.view._tag_height(first, w.view._column()[0])
+                self.assertLessEqual(first.top + above + bottom, second.top)
+
+
+class ReplyLanguages(WindowCase):
+    def test_the_first_time_opens_the_list(self):
+        w = self.make()
+        self.assertEqual(w.reply.language.accessibleName(), "Translate: off")
+        self.click(w.reply.language)
+        page, picker = w.replies_page, w.reply_language_pages["reply_language"]
+        self.assertIs(w.pages.currentWidget(), page)
+        self.assertEqual([row.isEnabled() for row in (page.on, page.first, page.second_on, page.second)],
+                         [True, False, False, False])
+        self.click(page.on)
+        self.assertIs(w.pages.currentWidget(), picker)
+        self.assertFalse(any(row.isChecked() for row in picker.rows.values()))
+        QTest.keyClick(w, Qt.Key.Key_Escape)            # nothing chosen: it is still off, and says so
+        self.assertIs(w.pages.currentWidget(), page)
+        self.assertFalse(page.on.isChecked())
+        self.assertFalse(w.settings.replies_translated())
+        self.click(page.on)
+        self.click(picker.rows["en"])
+        self.assertIs(w.pages.currentWidget(), page)
+        self.assertTrue(page.on.isChecked())
+        self.assertEqual((w.settings.reply_translate, w.settings.reply_language), (True, "en"))
+        self.click(page.first)
+        self.assertTrue(picker.rows["en"].isChecked())
+        picker.search.setText("russ")
+        self.click(picker.rows["ru"])
+        self.assertEqual(page.first.note, "Russian")
+        page.back.emit()
+        self.assertIs(w.pages.currentWidget(), w._main)
+        self.assertEqual(w.reply.language.accessibleName(), "To Russian")
+        self.click(w.reply.language)
+        self.click(page.on)                             # off and on again: the language is still known
+        self.assertEqual(w.reply.language.text(), "Translate: off")
+        self.click(page.on)
+        self.assertIs(w.pages.currentWidget(), page)
+        self.assertTrue(w.settings.replies_translated())
+
+    def test_second_language(self):
+        w = self.make(reply_translate=True, reply_language="ru")
+        page = w.replies_page
+        self.click(w.reply.language)
+        self.assertIn("brackets", page.second_on.note)
+        self.click(page.second_on)
+        self.assertEqual(w.reply.language.accessibleName(), "To Russian + English")
+        self.assertEqual(w.reply.language.text().split("\n"), ["To Russian", "+ English"])
+        self.click(page.second)
+        self.click(w.reply_language_pages["reply_second_language"].rows["ru"])
+        self.assertEqual(w.settings.reply_second_language, "ru")
+        self.assertIn("once", page.second.note)         # the same language twice makes no sense
+        self.assertEqual(w.reply.language.accessibleName(), "To Russian")
+        self.assertEqual(w.settings.reply_language, "ru")
+
+    def test_from_settings_and_back(self):
+        w = self.make(reply_translate=True, reply_language="ru")
+        w.open_settings()
+        row = w.settings_page.replies
+        self.assertEqual(row.note, "To Russian")
+        row.click()
+        self.assertIs(w.pages.currentWidget(), w.replies_page)
+        w.replies_page.on.click()
+        w.replies_page.back.emit()
+        self.assertIs(w.pages.currentWidget(), w.settings_page)
+        self.assertEqual(row.note, "Off")
+        w.settings_page.switches["vrchat"].click()
+        self.assertFalse(row.isEnabled())
+
+    def test_typing_goes_on_after_the_page(self):
+        w = self.make()
+        w.reply.edit.setFocus()
+        QTest.keyClicks(w.reply.edit, "Hel")
+        self.click(w.reply.language)
+        self.click(w.replies_page.on)
+        picker = w.reply_language_pages["reply_language"]
+        self.click(picker.search)
+        QTest.keyClicks(picker.search, "germ")
+        self.click(picker.rows["de"])
+        QTest.keyClick(w, Qt.Key.Key_Escape)
+        self.assertIs(w.focusWidget(), w.reply.edit)
+        QTest.keyClicks(w.focusWidget(), "lo")
+        self.assertEqual(w.reply.edit.toPlainText(), "Hello")
+
+    def test_the_counter_counts_before_translation(self):
+        w = self.make(reply_translate=True, reply_language="ru")
+        w.reply.edit.setPlainText("a" * 20)
+        self.assertEqual(w.reply.counter.text().split("\n"), ["20 / 144", "before translation"])
+        w.reply.edit.setPlainText("a" * 200)
+        self.assertIn("May be split", w.reply.counter.text())
+        w.reply.edit.setPlainText("a" * (ui.REPLY_LIMIT + 1))
+        self.assertIn("Too long", w.reply.counter.text())
+        self.assertFalse(w.reply.button.isEnabled())
+        w._change("reply_translate", False)
+        w.reply.edit.setPlainText("a")
+        self.assertEqual(w.reply.counter.text(), "1 / 144")
+
+    def test_nothing_is_cut_off_or_covered_at_any_width(self):
+        longest = sorted(ui.CAPTION_LANGUAGES, key=lambda code: len(ui.CAPTION_LANGUAGES[code]))[-2:]
+        for choice in ({}, {"reply_translate": True, "reply_language": "ru", "reply_second": True},
+                       {"reply_translate": True, "reply_language": longest[0], "reply_second": True,
+                        "reply_second_language": longest[1]}):
+            w = self.make(**choice)
+            bar = w.reply
+            for text in ("", "Hello! " * 25):
+                bar.edit.setPlainText(text)
+                for width in range(400, 1100, 25):
+                    w.resize(width, 440)
+                    pump()
+                    parts = (bar.language, bar.edit, bar.counter, bar.button)
+                    for part in parts:
+                        self.assertGreaterEqual(part.width(), 1 if part is bar.edit else part.sizeHint().width(), width)
+                        self.assertTrue(bar.rect().contains(part.geometry()), (width, part.accessibleName()))
+                        for other in parts:
+                            self.assertTrue(part is other or not part.geometry().intersects(other.geometry()), width)
+                    self.assertGreaterEqual(bar.edit.width(), 340)
+                    self.assertGreaterEqual(bar.geometry().bottom(), w.height() - 1)
+                    self.assertLessEqual(bar.geometry().bottom(), w.height())
+
+
+class Updates(WindowCase):
+    settle = 0   # the pause for new buttons has its own test
+
+    @staticmethod
+    def click(widget: QWidget) -> None:
+        pump()
+        WindowCase.click(widget)
+
+    @staticmethod
+    def news(state: str, **more) -> SimpleNamespace:
+        values = {"version": "1.4.0-dev", "notes": "", "size": 66_000_000, "percent": 0, "message": "", "asked": False}
+        return SimpleNamespace(state=state, **values | more)
+
+    def make(self, *args, **settings):
+        with mock.patch.object(ui.UpdatePanel, "SETTLE", self.settle):
+            window = super().make(*args, **settings)
+        window.wanted = []
+        for name in ("update_check", "update_wanted", "update_cancelled", "restart_wanted"):
+            getattr(window, name).connect(lambda name=name: window.wanted.append(name))
+        return window
+
+    @staticmethod
+    def shown(panel) -> list[str]:
+        return [name for name, button in panel.buttons.items() if not button.isHidden()]
+
+    def test_the_whole_way_to_a_new_version(self):
+        w = self.make()
+        bar = w.update_bar
+        self.assertFalse(bar.isVisible())
+        w.reply.edit.setFocus()
+        w.show_update(self.news("available", notes="One\nTwo"))
+        self.assertTrue(bar.isVisible())
+        self.assertEqual(bar.words.text(), "New version 1.4.0-dev is available.")
+        self.assertEqual(self.shown(bar), ["update", "ignore", "notes"])
+        self.click(bar.buttons["update"])
+        self.assertEqual(w.wanted, ["update_wanted"])
+        self.assertEqual(self.shown(bar), ["cancel"])     # at once, before the first news
+        w.show_update(self.news("downloading", percent=45))
+        self.assertIn("45%", bar.words.text())
+        self.assertEqual((bar.progress.value(), bar.progress.isVisible()), (45, True))
+        w.show_update(self.news("downloading", percent=100, message="Unpacking the new version…"))
+        self.assertEqual(bar.words.text(), "Unpacking the new version…")
+        self.click(bar.buttons["cancel"])
+        self.assertEqual(w.wanted[-1], "update_cancelled")
+        w.show_update(self.news("downloading", percent=46))     # was already on its way from the other thread
+        self.assertEqual(self.shown(bar), ["update", "ignore", "notes"])
+        self.click(bar.buttons["update"])
+        w.show_update(self.news("ready"))
+        self.assertIn("Press Restart now: Voice Captions closes and opens again", bar.words.text())
+        self.assertEqual(self.shown(bar), ["restart", "later"])
+        self.click(bar.buttons["restart"])
+        self.assertEqual(w.wanted[-1], "restart_wanted")
+        self.assertIs(w.focusWidget(), w.reply.edit)      # nothing took the cursor out of the reply box
+
+    def test_a_new_button_does_nothing_for_a_moment(self):
+        """A click for "Cancel" can be on its way when "Restart now" comes to its place."""
+        self.settle = 150
+        for width in (400, 500, 700, 900):
+            for where in ("bar", "notes", "settings"):
+                with self.subTest(width=width, where=where):
+                    w = self.make(width, 700)
+                    w.show_update(self.news("available"))
+                    page, panel = {"bar": (w._main, w.update_bar), "notes": (w.notes_page, w.notes_page.panel),
+                                   "settings": (w.settings_page, w.settings_page.update_panel)}[where]
+                    w.pages.setCurrentWidget(page)
+                    pump()
+                    if where == "settings":
+                        w._show_update_panel()
+                    self.click(panel.buttons["update"])
+                    for state in ("downloading", "ready"):
+                        w.show_update(self.news(state))
+                        for name in set(self.shown(panel)) - {"notes"}:
+                            self.assertTrue(panel.buttons[name].isVisible())
+                            self.click(panel.buttons[name])
+                        self.assertEqual(w.wanted, ["update_wanted"], state)
+                        pump(0.16)
+                    self.click(panel.buttons["restart"])
+                    self.assertEqual(w.wanted, ["update_wanted", "restart_wanted"])
+
+    def test_later_hides_the_bar_but_settings_keep_the_button(self):
+        w = self.make()
+        w.show_update(self.news("ready"))
+        self.click(w.update_bar.buttons["later"])
+        self.assertFalse(w.update_bar.isVisible())
+        w.show_update(self.news("ready"))
+        self.assertFalse(w.update_bar.isVisible())
+        w.open_settings()
+        panel = w.settings_page.update_panel
+        self.assertIn("restart", self.shown(panel))
+        panel.buttons["restart"].click()
+        self.assertEqual(w.wanted, ["restart_wanted"])
+
+    def test_an_ignored_version_stays_away_until_it_is_wanted(self):
+        w = self.make()
+        w.show_update(self.news("available"))
+        self.click(w.update_bar.buttons["ignore"])
+        self.assertEqual(w.settings.ignored_update, "1.4.0-dev")
+        self.assertIs(w.changes[-1], w.settings)
+        self.assertFalse(w.update_bar.isVisible())
+        w.show_update(self.news("available"))
+        self.assertFalse(w.update_bar.isVisible())
+        panel = w.settings_page.update_panel
+        self.assertEqual(self.shown(panel), ["update", "notes"])
+        self.assertEqual(panel.buttons["update"].text(), "Update to 1.4.0-dev")
+        panel.buttons["notes"].click()
+        self.assertEqual(self.shown(w.notes_page.panel), ["update"])
+        w.show_update(self.news("available", version="1.5.0-dev"))     # a newer one is a new question
+        self.assertTrue(w.update_bar.isHidden() is False)
+        panel.buttons["update"].click()
+        self.assertEqual(w.settings.ignored_update, "")
+        self.assertEqual(w.wanted, ["update_wanted"])
+        self.assertEqual(self.shown(w.update_bar), ["cancel"])
+
+    def test_an_error_stays_until_it_is_closed_and_can_be_tried_again(self):
+        w = self.make()
+        w.show_update(self.news("available"))
+        self.click(w.update_bar.buttons["update"])
+        w.show_update(self.news("error", version="", message="The download stopped."))
+        bar = w.update_bar
+        self.assertEqual((bar.words.text(), self.shown(bar)), ("The download stopped.", ["update", "close"]))
+        self.assertEqual((bar.buttons["update"].text(), bar.buttons["update"].accessibleName()), ("Try again",) * 2)
+        self.assertTrue(bar.icon.isVisible())
+        self.assertIn("update", self.shown(w.settings_page.update_panel))
+        self.click(bar.buttons["update"])
+        self.assertEqual(w.wanted, ["update_wanted"] * 2)
+        self.assertEqual((bar.words.text(), self.shown(bar)), ("Downloading 1.4.0-dev: 0%", ["cancel"]))
+        w.show_update(self.news("error", version="", message="The download stopped."))
+        self.click(bar.buttons["close"])
+        self.assertFalse(w.update_bar.isVisible())
+        panel = w.settings_page.update_panel
+        self.assertEqual(panel.words.text(), "New version 1.4.0-dev is available.")
+        self.assertEqual(self.shown(panel), ["update", "notes"])
+        self.assertTrue(panel.icon.isHidden())
+
+    def test_check_now_always_answers(self):
+        for state, words in (("none", "You have the newest version."), ("error", "No connection.")):
+            w = self.make(400, 500)
+            w.open_settings()
+            page = w.settings_page
+            w._show_update_panel()
+            page.area.ensureWidgetVisible(page.check_now)
+            pump()
+            place = page.check_now.mapTo(w, QPoint())
+            page.check_now.click()
+            self.assertEqual(w.wanted, ["update_check"])
+            self.assertEqual(page.update_panel.words.text(), "Looking for a new version.")
+            w.show_update(self.news("checking", version="", asked=True))
+            w.show_update(self.news(state, version="", message="No connection.", asked=True))
+            pump(0.05)
+            self.assertEqual(page.update_panel.words.text(), words)
+            self.assertFalse(page.update_panel.words.visibleRegion().isEmpty())
+            self.assertLessEqual(page.check_now.mapTo(w, QPoint()).y(), place.y())
+            page.back.emit()
+            self.assertFalse(w.update_bar.isVisible())   # it was read there
+            page.check_now.click()
+            w.show_update(self.news(state, version="", message="No connection.", asked=True))
+            where = "" if state == "none" else " You can try again in Settings: press Check now."
+            self.assertEqual((w.update_bar.isVisible(), w.update_bar.words.text()), (True, words + where))
+            self.click(w.update_bar.buttons["close"])
+            self.assertFalse(w.update_bar.isVisible())
+
+    def test_an_error_that_was_read_in_settings_keeps_the_offer(self):
+        w = self.make()
+        w.show_update(self.news("available"))
+        w.open_settings()
+        w.settings_page.check_now.click()
+        w.show_update(self.news("error", message="No connection.", asked=True))
+        panel = w.settings_page.update_panel
+        self.assertEqual((panel.words.text(), self.shown(panel)), ("No connection.", ["update", "notes"]))
+        w.settings_page.back.emit()
+        pump()
+        self.assertEqual((w.update_bar.isVisible(), w.update_bar.words.text()),
+                         (True, "New version 1.4.0-dev is available."))
+        self.assertEqual(self.shown(w.update_bar), ["update", "ignore", "notes"])
+
+    def test_check_now_also_finds_an_ignored_version(self):
+        w = self.make(ignored_update="1.4.0-dev")
+        w.open_settings()
+        w.settings_page.check_now.click()
+        w.settings_page.back.emit()     # the answer comes later, and the person waits for it
+        w.show_update(self.news("available", asked=True))
+        self.assertTrue(w.update_bar.isVisible())
+        self.click(w.update_bar.buttons["ignore"])
+        self.assertFalse(w.update_bar.isVisible())
+        w.show_update(self.news("available"))
+        self.assertFalse(w.update_bar.isVisible())
+
+    def test_the_keyboard_stays_at_the_update(self):
+        w = self.make()
+        bar = w.update_bar
+        w.show_update(self.news("available"))
+        for before, after in (("update", "cancel"), ("cancel", "update")):
+            bar.buttons[before].setFocus()
+            QTest.keyClick(bar.buttons[before], Qt.Key.Key_Space)
+            pump(0.02)
+            self.assertIs(w.focusWidget(), bar.buttons[after])
+        bar.buttons["ignore"].setFocus()
+        QTest.keyClick(bar.buttons["ignore"], Qt.Key.Key_Space)
+        self.assertIs(w.focusWidget(), w.reply.edit)
+
+    def test_the_note_about_an_update_that_failed_shows_after_the_start(self):
+        for settings_open in (False, True):
+            w = self.make()
+            if settings_open:
+                w.open_settings()
+                pump()
+            place = w.settings_page.area.verticalScrollBar().value()
+            w.show_update(self.news("error", message="The update did not work. Your old version is back.", asked=True))
+            pump()
+            self.assertEqual(w.settings_page.area.verticalScrollBar().value(), place)   # not the answer to a button
+            w.settings_page.back.emit()
+            self.assertTrue(w.update_bar.isVisible())
+            self.assertIn("old version is back", w.update_bar.words.text())
+            self.click(w.update_bar.buttons["close"])
+            self.assertFalse(w.update_bar.isVisible())
+            self.assertEqual(self.shown(w.settings_page.update_panel), [])
+
+    def test_a_very_low_window_covers_nothing(self):
+        w = self.make(400, 440, reply_translate=True, reply_language="ru")
+        w.set_status("translation", "ready", "")
+        w.set_status("audio", "error", "VRChat did not get your message. Open VRChat, then turn on OSC: Action Menu.")
+        w.reply.edit.setPlainText("long words " * 30)
+        w.show_update(self.news("ready"))
+        pump(0.02)
+        parts = [w.status, w.banner, w.view, w.reply]
+        for above, below in zip(parts, parts[1:]):
+            self.assertGreaterEqual(below.geometry().top(), above.geometry().bottom())
+        self.assertGreaterEqual(w.reply.height(), w.reply.sizeHint().height())
+        self.assertLessEqual(w.reply.geometry().bottom(), w.height())
+
+    def test_a_low_window_can_close_everything_too(self):
+        w = self.make(400, 440)
+        for news, button in ((self.news("ready"), "later"), (self.news("error", message="No space."), "close")):
+            w.show_update(news)
+            pump()
+            self.click(w.update_bar.more)
+            self.click(w.notes_page.panel.buttons[button])
+            self.assertIs(w.pages.currentWidget(), w._main)
+            self.assertFalse(w.update_bar.isVisible())
+        w = self.make(400, 440)
+        w.show_update(self.news("error", message="Your old version is back.", asked=True))     # no version to take
+        w._open_over(w.notes_page)
+        self.assertEqual(self.shown(w.notes_page.panel), ["close"])
+        self.assertFalse(w.notes_page.notes.isVisible())
+
+    def test_the_real_status_fits(self):
+        from voicecaptions.updater import UpdateStatus
+        w = self.make()
+        w.show_update(UpdateStatus("available", "1.4.0-dev", "New.", 1))
+        self.assertEqual(self.shown(w.update_bar), ["update", "ignore", "notes"])
+
+    def test_a_check_that_nobody_asked_for_is_quiet(self):
+        w = self.make()
+        for state in ("checking", "none", "error"):
+            w.show_update(self.news(state, version="", message="No connection."))
+            self.assertFalse(w.update_bar.isVisible())
+            self.assertTrue(w.settings_page.update_panel.isHidden())
+        w.show_update(self.news("available"))
+        w.show_update(self.news("checking"))
+        w.show_update(self.news("error", message="No connection."))
+        self.assertEqual(self.shown(w.update_bar), ["update", "ignore", "notes"])     # the offer is still good
+
+    def test_what_is_new(self):
+        w = self.make(400, 700)
+        text = "<b>Faster</b>\n\n- \x07A very long line " + "word " * 60 + "\n" + "- one more\n" * 40
+        w.show_update(self.news("available", notes=text))
+        self.click(w.update_bar.buttons["notes"])
+        page = w.notes_page
+        self.assertIs(w.pages.currentWidget(), page)
+        self.assertEqual(page.version.text(), "Version 1.4.0-dev (66 MB to download)")
+        self.assertTrue(page.notes.text().startswith("<b>Faster</b>\n\n- A very long line"))
+        self.assertEqual(page.notes.textFormat(), Qt.TextFormat.PlainText)
+        self.assertGreaterEqual(page.notes.height(), page.notes.heightForWidth(page.notes.width()))
+        self.assertLessEqual(page.content.width(), page.area.viewport().width())
+        QTest.keyClick(w, Qt.Key.Key_Escape)
+        self.assertIs(w.pages.currentWidget(), w._main)
+        w.open_settings()
+        w.settings_page.update_panel.buttons["notes"].click()
+        page.back.emit()
+        self.assertIs(w.pages.currentWidget(), w.settings_page)
+        w.settings_page.update_panel.buttons["notes"].click()
+        page.panel.buttons["ignore"].click()                # the question is answered: back to where it came from
+        self.assertIs(w.pages.currentWidget(), w.settings_page)
+
+    def test_a_very_long_word_in_the_notes_stays_inside(self):
+        w = self.make(400, 700)
+        word = "0123456789abcdef" * 4
+        w.show_update(self.news("available", notes=f"New: {word}\n\n- fine"))
+        self.click(w.update_bar.buttons["notes"])
+        page = w.notes_page
+        self.assertLessEqual(page.content.width(), page.area.viewport().width())
+        self.assertEqual(page.notes.text().replace("\u200b", ""), f"New: {word}\n\n- fine")
+        words = page.notes.fontMetrics().boundingRect(page.notes.contentsRect().adjusted(16, 0, -16, 0),
+                                                      Qt.TextFlag.TextWordWrap, page.notes.text())
+        self.assertLessEqual(words.width(), page.notes.width() - 32)
+        self.assertGreaterEqual(page.notes.height(), words.height())
+
+    def test_the_bar_covers_no_captions_and_fits(self):
+        for width, height in ((400, 440), (400, 700), (560, 600), (900, 600)):
+            w = self.make(width, height)
+            self.fill(w, 10)
+            for news in (self.news("available", version="10.20.30-dev"), self.news("downloading", percent=100),
+                         self.news("ready"), self.news("error", message="This folder cannot be changed. " * 3)):
+                w.show_update(news)
+                pump()
+                bar, view = w.update_bar, w.view
+                self.assertTrue(bar.isVisible(), (width, height, news.state))
+                self.assertFalse(bar.geometry().intersects(view.geometry()))
+                self.assertGreaterEqual(view.height(), 100)
+                self.assertLessEqual(w.reply.geometry().bottom(), w.height())
+                self.assertEqual(view.verticalScrollBar().value(), view.verticalScrollBar().maximum())
+                if not bar.small:
+                    self.assertGreaterEqual(bar.words.height(), bar.words.heightForWidth(bar.words.width()),
+                                            (width, height, news.state))
+                else:                                       # a low window: one button opens a page with everything
+                    self.assertEqual(height, 440)
+                    self.click(bar.more)
+                    self.assertIs(w.pages.currentWidget(), w.notes_page)
+                    self.assertEqual(w.notes_page.panel.words.text(), bar.words.text())
+                    self.assertLessEqual(set(bar._names) - {"notes"}, set(self.shown(w.notes_page.panel)))
+                    w.notes_page.back.emit()
+                for button in bar.findChildren(QAbstractButton):
+                    if button.isVisible():
+                        self.assertGreaterEqual(button.width(), button.sizeHint().width())
+
+    def test_warnings_come_before_an_update_in_a_very_low_window(self):
+        w = self.make(400, 440, caption_language="ko", reply_translate=True, reply_language="ru")
+        w.set_status("translation", "missing", "")
+        w.show_update(self.news("available"))
+        pump()
+        self.assertFalse(w.update_bar.isVisible())
+        self.assertGreaterEqual(w.view.height(), 80)
+        self.assertEqual(self.shown(w.settings_page.update_panel), ["update", "notes"])
+        w.set_status("translation", "ready", "")
+        pump()
+        self.assertTrue(w.update_bar.isVisible())
+
+    def test_bars_do_not_move_the_older_lines_that_are_read(self):
+        w = self.make()
+        self.fill(w, 40)
+        view = w.view
+        view.verticalScrollBar().setValue(view.verticalScrollBar().value() - 300)
+        pump()
+        reading = next(line for line in view._lines if view._y(line) >= 100)
+
+        def place() -> float:
+            pump()
+            return view.viewport().mapTo(w, QPoint()).y() + view._y(reading)
+        before = place()
+        w.show_update(self.news("available"))
+        self.assertAlmostEqual(place(), before, delta=1)
+        w.set_status("audio", "error", "The sound stopped.")
+        self.assertAlmostEqual(place(), before, delta=1)
+        w._update_pressed("ignore")
+        self.ready(w)
+        self.assertAlmostEqual(place(), before, delta=1)
+        self.assertFalse(view.following)
+
+
 class SettingsPages(WindowCase):
     def test_every_switch_changes_its_setting_at_once(self):
         w = self.make()
@@ -657,7 +1281,7 @@ class SettingsPages(WindowCase):
             self.assertEqual(getattr(w.settings, name), before, name)
         self.assertEqual(set(w.settings_page.switches), {
             "live", "safe_graphics", "on_top", "show_language", "vrchat", "vrchat_captions", "vrchat_sounds", "sounds",
-            "xs_sounds", "xs_captions"})
+            "xs_sounds", "xs_captions", "check_updates"})
 
     def test_sound_categories(self):
         w = self.make(sounds_off=["dog"])
@@ -814,7 +1438,7 @@ class Window(WindowCase):
             style = user32.GetWindowLongPtrW(int(w.winId()), -20)
             return int(w.winId()), bool(style & 0x8), bool(style & 0x80)  # WS_EX_TOPMOST, WS_EX_TOOLWINDOW
         handle, top, tool = state()
-        self.assertEqual(w.windowTitle(), "Voice Captions (dev)")
+        self.assertEqual(w.windowTitle(), f"Voice Captions {__version__}")
         self.assertFalse(w.windowIcon().isNull())
         self.assertEqual((top, tool), (True, False))  # not a tool window: it is in the taskbar and in XSOverlay
         w.settings_page.switches["on_top"].click()
@@ -842,10 +1466,15 @@ class Window(WindowCase):
 
     def test_everything_to_click_is_large_enough(self):
         for size in ((420, 700), (900, 600), (400, 440)):
-            w = self.make(*size)
+            w = self.make(*size, reply_translate=True, reply_language="mn", reply_second=True,
+                          reply_second_language="nn")
             self.fill(w, 30)
             w.view.verticalScrollBar().setValue(0)
-            for page in (w._main, w.settings_page, w.source_page, w.language_page):
+            w.set_status("translation", "missing", "Files are missing.")
+            w.show_update(SimpleNamespace(state="available", version="10.20.30-dev", notes="New.", size=1, percent=0,
+                                          message="", asked=False))
+            for page in (w._main, w.settings_page, w.source_page, w.language_page, w.replies_page, w.notes_page,
+                         w.reply_language_pages["reply_language"]):
                 if page is w.source_page:
                     w._open_sources()
                 w.pages.setCurrentWidget(page)
@@ -871,6 +1500,7 @@ class Window(WindowCase):
             return (high + 0.05) / (low + 0.05)
         pairs = [(c, ui.BACKGROUND) for c in (ui.TEXT, ui.LIVE, ui.ACCENT, ui.YOU, ui.DIM, ui.GOOD, ui.WARN)]
         pairs += [(ui.TEXT, ui.BAD_BACK), (ui.TEXT, ui.WARN_BACK), ("#FFDC8A", ui.WARN_BACK), (ui.TEXT, ui.RAISED),
+                  (ui.TEXT, ui.NEWS_BACK),
                   (ui.DIM, ui.SURFACE), (ui.WARN, ui.SURFACE), (ui.ON_ACCENT, ui.ACCENT)]
         for front, back in pairs:
             self.assertGreaterEqual(contrast(front, back), 7, (front, back))
@@ -879,6 +1509,7 @@ class Window(WindowCase):
         source = (ROOT / "voicecaptions" / "ui.py").read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r"^from (PySide6\.\w+|\.\w+) import", source, re.M)),
                          {"PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", ".events", ".settings"})
+        self.assertIn("if TYPE_CHECKING:\n    from .updater import", source.replace("\r\n", "\n"))
 
 
 if __name__ == "__main__":

@@ -79,7 +79,7 @@ These files belong to Microsoft and are not open source:
 - the same files in `libs/shiboken6`
 - `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll` and `vcomp140.dll` copied from Qt for Python to `engine/bin/Release`
 - the first three of those files copied to `engine/translator/runtime` when using translation
-- `vcruntime140.dll` and `vcruntime140_1.dll` in `python`
+- `vcruntime140.dll` and `vcruntime140_1.dll` in `python`, also copied to `update/helper` while the program updates itself
 - the file whose name starts with `msvcp140` in `libs/numpy.libs`
 
 They came inside the packages of Qt for Python, Python and NumPy, and were not changed.
@@ -93,7 +93,7 @@ https://huggingface.co/ggerganov/whisper.cpp/tree/5359861c739e955e79d9a303bcbc70
 
 The models are made by OpenAI (Copyright (c) 2022 OpenAI) and converted by the whisper.cpp project. The licence there is MIT. OpenAI's own pages say MIT (https://github.com/openai/whisper) and Apache-2.0 (Hugging Face). Both allow free use.
 
-## Optional caption translation
+## Optional translation of captions and replies
 
 These parts are downloaded from their original publishers only after the user chooses to download them.
 The app ZIP does not contain the optional translation engine or model.

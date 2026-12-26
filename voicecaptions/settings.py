@@ -37,9 +37,26 @@ class Settings:
     vrchat_host: str = "127.0.0.1"
     vrchat_port: int = 9000
 
+    # Typed replies in another language
+    reply_translate: bool = False
+    reply_language: str = ""         # a code of CAPTION_LANGUAGES; "" = not chosen yet, which counts as off
+    reply_second: bool = False       # also show a second language, in brackets
+    reply_second_language: str = "en"
+
     # XSOverlay pop-ups
     xs_sounds: bool = True
     xs_captions: bool = False
+
+    # New versions
+    check_updates: bool = True       # look on GitHub once a day, see update_check_due in app.py
+    update_checked: int = 0          # time.time() of the last look
+    ignored_update: str = ""         # the version that the person does not want, "1.4.0-dev"
+
+    def replies_translated(self) -> bool:
+        return self.vrchat and self.reply_translate and bool(self.reply_language)
+
+    def needs_translator(self) -> bool:
+        return self.caption_language != "en" or self.replies_translated()
 
     @classmethod
     def load(cls, path: Path) -> "Settings":
@@ -65,6 +82,10 @@ class Settings:
         settings.font_size = min(max(settings.font_size, 14), 72)
         if settings.caption_language not in CAPTION_LANGUAGES:
             settings.caption_language = "en"
+        if settings.reply_language not in CAPTION_LANGUAGES:
+            settings.reply_language = ""
+        if settings.reply_second_language not in CAPTION_LANGUAGES:
+            settings.reply_second_language = "en"
         if settings.model not in ("best", "fast"):
             settings.model = "best"
         if len(settings.geometry) not in (0, 4):

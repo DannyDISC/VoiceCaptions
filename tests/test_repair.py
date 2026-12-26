@@ -256,5 +256,15 @@ class GuidedRepairTest(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), b"good")
 
 
+
+class MessageTest(unittest.TestCase):
+    def test_a_long_path_is_not_called_a_missing_file(self) -> None:
+        for length, words in ((191, "too long for Windows (191 letters)"), (190, "missing or cannot open")):
+            root = Path("C:\\" + "x" * (length - 3))
+            with mock.patch.object(run, "ROOT", root), mock.patch.object(run, "show_error") as message:
+                self.assertEqual(run.restore_app(), 1)
+            self.assertIn(words, message.call_args[0][0])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -11,7 +11,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "libs"), str(ROOT)]
 
 from voicecaptions import vrchat
-from voicecaptions.vrchat import VRChatChatbox, clean, count_chars, count_lines, osc_message, split_text
+from voicecaptions.vrchat import (
+    VRChatChatbox, clean, compose, count_chars, count_lines, fits, osc_message, split_text,
+)
 
 
 def read_osc(packet: bytes) -> tuple[str, str, list]:
@@ -127,6 +129,25 @@ class Text(unittest.TestCase):
         self.assertEqual(clean("a\ud83db\x07c\x00d\u2028e"), "a b c d e")
         self.assertEqual(count_lines("a" * 144), 6)
 
+    def test_two_languages_share_one_message_when_they_fit(self):
+        self.assertEqual(compose("  Привет,  мир "), ["Привет, мир"])
+        self.assertEqual(compose("Привет", "Hello"), ["Привет\n(Hello)"])
+        self.assertEqual(compose("a\nb", "c\nd"), ["a\nb\n(c\nd)"])
+        self.assertEqual(compose("", "Hello"), ["(Hello)"])
+        self.assertEqual(compose(" ", " "), [])
+        # 3 of the 144 letters are the new line and the brackets.
+        self.assertEqual(compose("a" * 100, "b" * 41), ["a" * 100 + "\n(" + "b" * 41 + ")"])
+        self.assertEqual(compose("a" * 100, "b" * 42), ["a" * 100, "(" + "b" * 42 + ")"])
+
+    def test_two_languages_that_do_not_fit_leave_one_after_the_other(self):
+        first, second = " ".join(["слово"] * 60), " ".join(["word"] * 60)
+        parts = self.check("", compose(first, second))
+        self.assertTrue(all(map(fits, parts)))
+        self.assertEqual(" ".join(parts), f"{first} ({second})")
+        self.assertTrue(any(part.startswith("(") for part in parts), "the second language begins a new message")
+        lines = compose("1\n2\n3\n4\n5", "6\n7\n8\n9\n10")   # 10 lines, VRChat shows 9
+        self.assertEqual(lines, ["1\n2\n3\n4\n5", "(6\n7\n8\n9\n10)"])
+
 
 class Sending(unittest.TestCase):
     def setUp(self):
@@ -174,6 +195,69 @@ class Sending(unittest.TestCase):
         self.assertEqual(len(got), 2)
         self.assertGreater(got[1][0] - got[0][0], 5.5)
         self.assertEqual([v[2] for _, _, v in got], [True, False], "only the first part makes a sound")
+
+    def test_a_list_of_messages_is_sent_as_it_is_with_one_sound(self):
+        self.box.say(["Привет", "(Hello)"])
+        self.box.say("next")
+        got = self.receive(5.0)
+        self.assertEqual([v for _, _, v in got],
+                         [["Привет", True, True], ["(Hello)", True, False], ["next", True, True]])
+        self.assertGreater(got[1][0] - got[0][0], 1.9, "time to read the first one")
+        self.assertGreater(got[2][0] - got[1][0], 1.4)
+
+    def test_switching_vrchat_off_forgets_typed_words_too(self):
+        self.box.say("first")
+        self.box.say("second")
+        self.box.caption("caption")
+        self.assertEqual([v[0] for _, _, v in self.receive(0.3)], ["first"])
+        self.box.typing(True)
+        self.assertEqual(len(self.receive(0.2)), 1)
+        self.assertEqual(self.box.close(), [1])
+        self.box.say("third")
+        self.box.caption("caption")
+        self.assertEqual([(a, v) for _, a, v in self.receive(1.7)], [("/chatbox/typing", [False])])
+        self.assertFalse(self.box._thread.is_alive())
+        self.box.stop()
+
+    def test_switching_vrchat_off_tells_which_words_were_cut(self):
+        self.box.say(["one", "two", "three"])
+        self.assertEqual([v[0] for _, _, v in self.receive(0.3)], ["one"])
+        self.box.say(["four", "five"])
+        self.box.say("six")
+        self.assertEqual(self.box.close(), [2, 2, 1])
+        self.assertEqual(self.box.close(), [])
+
+    def test_nothing_slips_out_at_the_moment_of_switching_off(self):
+        with self.box._wake:   # the sending thread cannot act before all of this has happened
+            self.box.say("waits")
+            self.box.close()
+            self.box.say("late")
+        self.assertEqual(self.receive(0.3), [])
+
+    def test_switching_off_while_a_message_leaves(self):
+        send = self.box._send
+
+        def slow(packet):
+            self.box.close()
+            return send(packet)
+
+        self.box._send = slow
+        with self.assertNoLogs("voicecaptions.vrchat"):
+            self.box.say("old")
+            self.assertEqual([v[0] for _, _, v in self.receive(0.4)], ["old"])
+        self.assertFalse(self.box._thread.is_alive())
+
+    def test_the_last_words_leave_although_the_program_stops(self):
+        self.box.typing(True)
+        self.receive(0.2)
+        with self.box._wake:   # stop comes before the sending thread can wake up
+            self.box._typing_wanted = False
+            self.box._typed.append(("bye", True))
+            self.box._captions.append("caption")
+            self.box._running = False
+        self.box.stop()
+        self.assertEqual([(a, v) for _, a, v in self.receive(0.3)],
+                         [("/chatbox/input", ["bye", True, True]), ("/chatbox/typing", [False])])
 
     def test_captions_merge_newest_wins_and_wait_for_typed_words(self):
         self.box.say("mine")

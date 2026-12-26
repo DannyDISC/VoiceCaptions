@@ -45,3 +45,19 @@ class SoundEvent:
     emoji: str
     score: float  # 0..1
     time: float   # time.time()
+
+
+@dataclass(frozen=True)
+class Reply:
+    """What happened to words that the person typed. The same id comes again when there is more news."""
+
+    id: int
+    typed: str
+    sent: str = ""          # exactly what went to VRChat; "" while the translator works
+    language: str = ""      # English name of the language of `sent`; "" when it is the person's own words
+    failed: bool = False    # the translation did not work, so the person's own words were sent
+    second_failed: bool = False  # only the second language did not work, so `sent` does not have it
+    delivered: bool = True  # False: VRChat was not listening
+    parts: int = 1          # how many chatbox messages
+    unsent: int = 0         # how many of them did not leave, because VRChat was turned off
+    meaning: str = ""       # `sent` without the second language, translated back. It comes last
