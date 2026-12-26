@@ -1,0 +1,14 @@
+# Downloaded by setup.py, or built by tools/make_exe.py
+/libs/
+/models/
+/engine/
+/python/
+/Voice Captions.exe
+*.zip
+*.part
+
+# Made when the program runs
+/settings.json
+/log.txt*
+/crash.txt
+__pycache__/
