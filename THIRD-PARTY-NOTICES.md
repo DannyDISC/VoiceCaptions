@@ -38,7 +38,7 @@ These parts are in the release zip, not in the code on GitHub. The licence texts
 
 ## Qt
 
-This program uses Qt 6.12.1 and Qt for Python 6.12.1. Copyright (C) The Qt Company Ltd. and other contributors.
+This program uses Qt® 6.12.1 and Qt for Python 6.12.1. Copyright (C) The Qt Company Ltd. and other contributors.
 They are used under the GNU Lesser General Public License, version 3 (LGPL-3.0). They were not changed.
 The texts are in `licenses/LGPL-3.0.txt` and `licenses/GPL-3.0.txt`.
 
@@ -52,7 +52,7 @@ You may also change Qt, and use reverse engineering to find faults in such chang
 - Qt for Python 6.12.1: https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.1-src/
 - The same code on GitHub: https://github.com/qt/qtbase/tree/v6.12.1 and https://github.com/pyside/pyside-setup/tree/v6.12.1
 
-If one of these addresses stops working, please tell the maker of Voice Captions.
+The files `qtbase-everywhere-src-6.12.1.tar.xz` and `pyside-setup-everywhere-src-6.12.1.tar.xz` are also next to the zip, on the release page of Voice Captions.
 
 The folders `libs/pyside6_essentials-6.12.1.dist-info` and `libs/shiboken6-6.12.1.dist-info` also have the licence for paying customers of Qt. This program does not use that one.
 
@@ -94,3 +94,4 @@ The models are made by OpenAI (Copyright (c) 2022 OpenAI) and converted by the w
 ## Names of other companies
 
 Voice Captions is an independent project. It is not made by, connected to or approved by VRChat, XSOverlay, Valve (Steam, SteamVR), Discord, OpenAI, Google, Microsoft, NVIDIA, AMD or Intel. Their names are only used to say what the program works with.
+Qt is a registered trademark of The Qt Company Ltd. and its subsidiaries. All other trademarks belong to their owners.

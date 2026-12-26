@@ -24,7 +24,7 @@ captions can come late. Without a graphics card for Vulkan it does not work: the
 
 ## Start
 
-1. Double click **Voice Captions** on your desktop, or **Voice Captions.exe** in this folder.
+1. Double click **Voice Captions.exe** in this folder.
 2. Wait until the light at the top is green and says **Listening** (a few seconds).
 3. Play a video or join a VRChat world. The bars at the top move when sound comes in.
 
@@ -46,6 +46,8 @@ If VRChat did not get your message, a red bar tells you, and the message says **
 **Other people's words** are not sent to the chatbox. You can turn that on in Settings,
 but then everyone near you can read them. This includes words from Discord calls and videos,
 unless you choose **VRChat** in **What to listen to**.
+The words show above your head, like your own message. Swear words and wrong translations are sent too.
+**Ask the people first.** VRChat's rules or the law in your country can forbid sharing what they say.
 
 ## Use it in VR with XSOverlay
 
@@ -72,6 +74,7 @@ Swear words are not hidden.
 
 ## Good to know
 
+- Voice Captions does not save sound or captions.
 - Captions can be wrong, sometimes also without a (?). Do not use them for medical or emergency talk.
 - When people talk at the same time, you often get only the loudest person. It does not show who talks.
 - When people answer each other very fast in two languages, the words of one of them can be missing.
@@ -106,6 +109,7 @@ Every report helps, also "it works". We most need **NVIDIA RTX 30, 40 and 50**, 
    It has your Windows, processor, graphics card, driver and AI size. It has no names and no captions.
    If the program does not open, write down your processor and graphics card.
 2. On GitHub, open **Issues > New issue > Test report**, paste it, and say what was good and what was wrong.
+   Everyone on the internet can read your report.
 
 ## Licence
 
@@ -124,14 +128,14 @@ Google, Microsoft, NVIDIA, AMD or Intel. The code was written with the help of a
 | ONNX Runtime (runs the two small AIs; its usage reports to Microsoft are turned off) | Microsoft | MIT |
 | YAMNet (sound labels) | Google, converted by audiomagic | Apache 2.0 |
 | Silero VAD (hears when someone talks) | Silero | MIT |
-| Qt for Python (the window) | The Qt Company | LGPL 3 |
+| Qt® for Python (the window) | The Qt Company | LGPL 3 |
 | Python 3.12 (runs the program, in the folder `python`) | Python Software Foundation | PSF |
 
 You do not need to install Python.
 
 ## Get it from GitHub
 
-1. Sign in to GitHub first, because this page is private. Open **Releases** and download **VoiceCaptions.zip**.
+1. Open **Releases** and download **VoiceCaptions.zip**. You do not need a GitHub account.
    Do not use "Source code": that is only the code.
 2. Right click the zip, choose **Extract All**, and open the folder **VoiceCaptions**.
 3. Double click **Download Files.bat**. It gets the two big AI files (3.6 GB). They are too big for GitHub.

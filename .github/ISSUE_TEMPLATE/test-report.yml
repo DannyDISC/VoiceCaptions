@@ -4,7 +4,7 @@ title: "Test: "
 body:
   - type: markdown
     attributes:
-      value: Please do not write names of other people, or what they said.
+      value: Everyone on the internet can read this report. Please do not write names of other people, or what they said.
   - type: dropdown
     id: works
     attributes:
