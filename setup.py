@@ -13,7 +13,6 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -72,6 +71,25 @@ FILES = [
         "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
     ),
 ]
+
+# The only parts of the engine zip that the program uses. The release has them already.
+ENGINE_FILES = {
+    "whisper-server.exe":
+        "c4d7dfac0168a069f51fcb93fe6ee41fa879099f6f30b14a8e722e272e9edc77",
+    "whisper.dll":
+        "d341d545d8e140fcda58484775744fdf6e8dc99df67d21916cb22cbe68ca18f3",
+    "ggml.dll":
+        "1bcc7b1450523ce72d96d7d6a96539ce56ef540fc13da5bc7ea8ab62a00ffce1",
+    "ggml-base.dll":
+        "757d455fc605ce711b9868756ecfa6b2bfd52ec8093f543a29cbdda1295d88a7",
+    "ggml-cpu.dll":
+        "7e4507ed8d3d49d66caab5875dc0e6eeeab7eea497bcb85109e0cfed966e73a7",
+    "ggml-vulkan.dll":
+        "61fd9203a5d48064f0b735768946e7c093f6387852fca6ee34a12b29d4f4522d",
+}
+
+# The engine crashes with an old Visual C++ runtime, and some PCs have none. PySide6 brings a new one.
+RUNTIME_FILES = ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "vcomp140.dll")
 
 PACKAGES = [
     "PySide6-Essentials==6.12.1",
@@ -185,19 +203,28 @@ def install_packages() -> None:
     marker.write_text(wanted, encoding="utf-8")
 
 
-def unpack_engine() -> None:
-    archive = ENGINE / "whisper-bin-x64-vulkan.zip"
-    out = ENGINE / "bin"
-    with zipfile.ZipFile(archive) as z:
-        for name in z.namelist():
-            target = (out / name).resolve()
-            if not target.is_relative_to(out.resolve()):
-                raise SystemExit(f"Unsafe path in the engine zip: {name}")
-        z.extractall(out)
-    # The engine crashes with an old Visual C++ runtime, and some PCs have none. This is a new one.
-    for name in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "vcomp140.dll"):
-        shutil.copy2(LIBS / "PySide6" / name, out / "Release")
-    print("  Unpacked the speech engine", flush=True)
+def bad_engine_files() -> list[str]:
+    folder = ENGINE / "bin" / "Release"
+    return ([name for name, digest in ENGINE_FILES.items() if not is_good(folder / name, None, digest)]
+            + [name for name in RUNTIME_FILES if not (folder / name).is_file()])
+
+
+def prepare_engine() -> None:
+    folder = ENGINE / "bin" / "Release"
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        bad = ENGINE_FILES.keys() & set(bad_engine_files())
+        if bad:
+            with zipfile.ZipFile(ENGINE / "whisper-bin-x64-vulkan.zip") as archive:
+                for name in bad:
+                    (folder / name).write_bytes(archive.read(f"Release/{name}"))
+        for name in RUNTIME_FILES:
+            new = (LIBS / "PySide6" / name).read_bytes()
+            if not (folder / name).is_file() or (folder / name).read_bytes() != new:
+                (folder / name).write_bytes(new)
+    except PermissionError:   # Windows locks the files of a program that runs
+        raise SystemExit('Close Voice Captions first. Then open "Download Files.bat" again.')
+    print("  The speech engine is ready", flush=True)
 
 
 def fetch_certificate() -> None:
@@ -220,12 +247,13 @@ def main() -> None:
     print("1/3 Python parts", flush=True)
     install_packages()
     print("2/3 Speech engine and AI files (about 3.7 GB)", flush=True)
-    if not all(target.is_file() for target, *_ in FILES):
+    files = [file for file in FILES if file[0].suffix != ".zip" or ENGINE_FILES.keys() & set(bad_engine_files())]
+    if not all(target.is_file() for target, *_ in files):
         fetch_certificate()
-    for target, url, size, expected in FILES:
+    for target, url, size, expected in files:
         download(url, target, size, expected)
-    print("3/3 Unpacking", flush=True)
-    unpack_engine()
+    print("3/3 Speech engine", flush=True)
+    prepare_engine()
     print("Finished. Everything is ready.", flush=True)
 
 

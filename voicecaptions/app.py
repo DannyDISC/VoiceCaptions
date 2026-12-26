@@ -7,6 +7,7 @@ import ctypes
 import hashlib
 import logging
 import logging.handlers
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -15,7 +16,9 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox
+import onnxruntime  # after PySide6, which brings the Visual C++ files that it needs
 
+from . import pc
 from .audio import AudioCapture, list_sources
 from .events import Caption, SoundEvent
 from .settings import Settings
@@ -103,7 +106,7 @@ class Controller:
             self._run(self._start_sounds)
         elif new.sounds_off != old.sounds_off:
             self._run(self._update_sounds)
-        if new.model != old.model:
+        if (new.model, new.safe_graphics) != (old.model, old.safe_graphics):
             self._run(self._start_speech)
         elif (new.language, new.live) != (old.language, old.live):
             self._run(self._update_speech)
@@ -175,7 +178,10 @@ class Controller:
         self._stop_part("_pipeline")
         self._stop_part("_engine")
         s = self.settings
-        self._engine = SpeechEngine(self.root, s.model, self._status_from("speech"))
+        self._engine = SpeechEngine(
+            self.root, s.model, self._on_speech_status, s.safe_graphics,
+            lambda message: self.bridge.status.emit("notice", "error", message),
+        )
         self._pipeline = SpeechPipeline(
             self._engine, self.root / "models" / "silero_vad.onnx",
             self._on_caption, self.bridge.talking.emit, s.language, s.live,
@@ -197,6 +203,12 @@ class Controller:
 
     def _status_from(self, part: str):
         return lambda state, message: self.bridge.status.emit(part, state, message)
+
+    def _on_speech_status(self, state: str, message: str) -> None:
+        self.bridge.status.emit("speech", state, message)
+        engine = self._engine
+        if state != "waiting" and engine is not None:
+            self.bridge.status.emit("engine", state, engine.summary)
 
     # Sound in (audio thread)
 
@@ -272,15 +284,24 @@ class Controller:
         self.paused = paused
 
 
+class _PrivateFormatter(logging.Formatter):
+    """Leaves out the folder of the person, because its name is often a real name and testers send the log."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        # Python writes some paths with double backslashes.
+        home = re.escape(str(Path.home())).replace(r"\\", r"\\{1,2}")
+        return re.sub(home, "%USERPROFILE%", super().format(record), flags=re.IGNORECASE)
+
+
 def set_up_log(root: Path) -> None:
-    """Errors only go to log.txt. What people say is never written down."""
+    """Problems and what this PC has go to log.txt. What people say is never written down."""
     try:
         handler = logging.handlers.RotatingFileHandler(
             root / "log.txt", maxBytes=500_000, backupCount=1, encoding="utf-8"
         )
     except OSError:  # read-only, or open in another program: captions work without it
         handler = logging.NullHandler()
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    handler.setFormatter(_PrivateFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     logger = logging.getLogger("voicecaptions")
     logger.setLevel(logging.INFO)
     logger.addHandler(handler)
@@ -311,8 +332,12 @@ def main(root: Path) -> int:
         return 0
 
     set_up_log(root)
+    log.info("started: %s", pc.describe().replace("\n", " | "))
+    onnxruntime.disable_telemetry_events()
     settings_path = root / "settings.json"
     settings = Settings.load(settings_path)
+    if not settings_path.exists():
+        settings.model = pc.suggested_model()
 
     bridge = Bridge()
     controller = Controller(root, settings, bridge)
@@ -341,6 +366,7 @@ def main(root: Path) -> int:
     window.paused.connect(controller.set_paused)
     window.closing.connect(lambda: save(window.settings))
 
+    window.set_status("pc", "waiting", pc.describe())   # the speech AI adds its own line later
     window.show()
     save(settings)  # now, so that a folder that cannot be written is noticed at the start
     controller.start()

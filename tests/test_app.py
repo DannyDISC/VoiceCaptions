@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import socket
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -220,15 +222,29 @@ class StartTest(unittest.TestCase):
                 logger.handlers[:] = before
                 threading.excepthook = hook
 
+    def test_the_log_has_no_name_of_the_person(self) -> None:
+        try:
+            open(Path.home() / "no such folder" / "a.txt")
+        except OSError as error:
+            info = (type(error), error, error.__traceback__)
+        record = app.logging.LogRecord("x", 40, "", 0, "cannot write %s", (str(Path.home()).upper(),), info)
+        text = app._PrivateFormatter("%(message)s").format(record)
+        self.assertIn("cannot write %USERPROFILE%\n", text)
+        self.assertIn("'%USERPROFILE%\\\\no such folder", text)
+        self.assertNotIn(Path.home().name.lower(), text.lower().replace(str(ROOT).lower(), ""))
+
     def test_missing_and_partly_copied_files_are_named(self) -> None:
         import run
         import setup
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             files = [(root / "models" / path.name, url, size and 10, digest) for path, url, size, digest in setup.FILES]
-            with mock.patch.object(run, "ROOT", root), mock.patch.object(setup, "FILES", files):
-                self.assertEqual(len(run.bad_files()), 7)
-                for name in ("libs/installed.txt", "engine/bin/Release/whisper-server.exe"):
+            digests = {"whisper-server.exe": hashlib.sha256(b"").hexdigest()}
+            with (mock.patch.object(run, "ROOT", root), mock.patch.object(setup, "FILES", files),
+                  mock.patch.object(setup, "ENGINE", root / "engine"), mock.patch.object(setup, "ENGINE_FILES", digests)):
+                self.assertEqual(len(run.bad_files()), 6 + 1 + 4)
+                for name in ("libs/installed.txt", "engine/bin/Release/whisper-server.exe",
+                             *(f"engine/bin/Release/{name}" for name in setup.RUNTIME_FILES)):
                     (root / name).parent.mkdir(parents=True, exist_ok=True)
                     (root / name).touch()
                 (root / "models").mkdir()
@@ -237,6 +253,9 @@ class StartTest(unittest.TestCase):
                 self.assertEqual(run.bad_files(), [])
                 (root / "models" / "ggml-large-v3.bin").write_bytes(bytes(9))
                 self.assertEqual(run.bad_files(), ["ggml-large-v3.bin"])
+                (root / "engine/bin/Release/whisper-server.exe").write_bytes(b"damaged")
+                (root / "engine/bin/Release/vcomp140.dll").unlink()
+                self.assertEqual(run.bad_files()[1:], ["whisper-server.exe", "vcomp140.dll"])
 
     def test_incomplete_python_parts_are_noticed(self) -> None:
         import setup
@@ -251,6 +270,32 @@ class StartTest(unittest.TestCase):
                 find_pip.return_value = None   # the Python that comes with the exe cannot install anything
                 with self.assertRaisesRegex(SystemExit, "Unzip VoiceCaptions.zip again"):
                     setup.install_packages()
+
+
+    def test_the_engine_is_taken_from_the_zip_only_when_needed(self) -> None:
+        import setup
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "PySide6").mkdir()
+            for name in setup.RUNTIME_FILES:
+                (root / "PySide6" / name).touch()
+            digests = {name: hashlib.sha256(name.encode()).hexdigest() for name in ("whisper-server.exe", "ggml.dll")}
+            with zipfile.ZipFile(root / "whisper-bin-x64-vulkan.zip", "w") as archive:
+                for name in (*digests, "SDL2.dll"):
+                    archive.writestr(f"Release/{name}", name)
+            with (mock.patch.object(setup, "ENGINE", root), mock.patch.object(setup, "LIBS", root),
+                  mock.patch.object(setup, "ENGINE_FILES", digests)):
+                self.assertEqual(len(setup.bad_engine_files()), 6)
+                setup.prepare_engine()
+                self.assertEqual(setup.bad_engine_files(), [])
+                self.assertFalse((root / "bin/Release/SDL2.dll").exists())
+                (root / "whisper-bin-x64-vulkan.zip").unlink()   # as in the release
+                setup.prepare_engine()
+                (root / "bin/Release/ggml.dll").write_bytes(b"damaged")
+                self.assertEqual(setup.bad_engine_files(), ["ggml.dll"])
+                with mock.patch.object(setup.zipfile, "ZipFile", side_effect=PermissionError):
+                    with self.assertRaisesRegex(SystemExit, "Close Voice Captions first"):
+                        setup.prepare_engine()
 
 
 class SettingsTest(unittest.TestCase):

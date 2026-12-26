@@ -10,6 +10,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "libs"), str(ROOT)]
@@ -655,7 +656,7 @@ class SettingsPages(WindowCase):
             row.click()
             self.assertEqual(getattr(w.settings, name), before, name)
         self.assertEqual(set(w.settings_page.switches), {
-            "live", "on_top", "show_language", "vrchat", "vrchat_captions", "vrchat_sounds", "sounds",
+            "live", "safe_graphics", "on_top", "show_language", "vrchat", "vrchat_captions", "vrchat_sounds", "sounds",
             "xs_sounds", "xs_captions"})
 
     def test_sound_categories(self):
@@ -673,6 +674,19 @@ class SettingsPages(WindowCase):
         w.settings_page.models["fast"].click()  # again: stays chosen, no second signal
         self.assertEqual(len(w.changes), 1)
         self.assertEqual([row.isChecked() for row in w.settings_page.models.values()], [False, True])
+
+    def test_pc_info_for_a_report(self):
+        w = self.make()
+        w.set_status("pc", "ok", "Voice Captions 1.1\nGraphics card: X")
+        w.set_status("engine", "ok", "Speech AI: Fast")
+        for number, delay in enumerate((0.4, 0.6, 3.0)):
+            w.show_caption(Caption(number, "secret words", "German", True, 100.0, 2.0, delay))
+        copied = []
+        clipboard = SimpleNamespace(setText=copied.append)  # never touch the person's own clipboard
+        with mock.patch.object(ui, "QGuiApplication", SimpleNamespace(clipboard=lambda: clipboard)):
+            w.settings_page.copy_pc.click()
+        self.assertEqual(copied, ["Voice Captions 1.1\nGraphics card: X\nSpeech AI: Fast\nUsual delay: 0.6 seconds"])
+        self.assertEqual(w.settings_page.copy_pc.text(), "Copied")
 
     def test_text_size(self):
         w = self.make(font_size=26)
@@ -800,7 +814,7 @@ class Window(WindowCase):
             style = user32.GetWindowLongPtrW(int(w.winId()), -20)
             return int(w.winId()), bool(style & 0x8), bool(style & 0x80)  # WS_EX_TOPMOST, WS_EX_TOOLWINDOW
         handle, top, tool = state()
-        self.assertEqual(w.windowTitle(), "Voice Captions")
+        self.assertEqual(w.windowTitle(), "Voice Captions (dev)")
         self.assertFalse(w.windowIcon().isNull())
         self.assertEqual((top, tool), (True, False))  # not a tool window: it is in the taskbar and in XSOverlay
         w.settings_page.switches["on_top"].click()

@@ -15,6 +15,7 @@ class Settings:
     language: str = "auto"         # "auto" or a Whisper code such as "de"
     model: str = "best"            # "best" (large-v3) or "fast" (medium)
     live: bool = True              # show words while the person is still talking
+    safe_graphics: bool = False    # for graphics drivers that give wrong text or crash
 
     # Sound labels
     sounds: bool = True

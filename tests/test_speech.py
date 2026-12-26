@@ -8,12 +8,14 @@ set VOICECAPTIONS_ENGINE_TEST=1 and VOICECAPTIONS_CLIPS=<folder with 16 kHz mono
 
 from __future__ import annotations
 
+import ctypes
 import http.server
 import json
 import logging
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -26,7 +28,7 @@ sys.path[:0] = [str(ROOT / "libs"), str(ROOT)]
 
 import numpy as np
 
-from voicecaptions import speech
+from voicecaptions import pc, speech
 from voicecaptions.events import BLOCK, SAMPLE_RATE
 from voicecaptions.speech import MISSED, UNCLEAR, UNSURE, Piece, Result, Segmenter, SpeechEngine, SpeechPipeline
 
@@ -92,7 +94,7 @@ class ReadableTest(unittest.TestCase):
                      "[BLANK_AUDIO]", "(laughs)", "(birds are singing in the tree)", "[Music", "."):
             self.assertEqual(self.shown(text, seconds=1.0), "", text)
         self.assertEqual(self.shown("[laughs] That was funny. *burp*"), "That was funny.")
-        self.assertEqual(self.shown("♪ I will always love you ♪"), "I will always love you")
+        self.assertEqual(self.shown("♪ my cat sings all night ♪"), "my cat sings all night")
 
     def test_tags_about_talking_mean_unclear_speech(self):
         for text in ("[SIDE CONVERSATION]", "[INTERPOSING VOICES]", "(overlapping chatter)", "[Mumbling]"):
@@ -100,7 +102,7 @@ class ReadableTest(unittest.TestCase):
             self.assertEqual(self.shown(text, seconds=0.8), "", text)
 
     def test_remarks_and_swearing_stay(self):
-        text = "Japan has 7000 islands (the biggest one is Honshu) and is large."
+        text = "The house has 12 rooms (the biggest one is the kitchen) and is old."
         self.assertEqual(self.shown(text), text)
         self.assertEqual(self.shown("What the f*** is this s***?"), "What the f*** is this s***?")
 
@@ -144,10 +146,10 @@ class ReadableTest(unittest.TestCase):
 class AnswerTest(unittest.TestCase):
     def test_pieces_that_split_a_word(self):
         answer = speech._read_answer({
-            "segments": [{"text": " The largest is Hons", "avg_logprob": -0.2, "no_speech_prob": 0.1},
-                         {"text": "hu,\n which is big.", "avg_logprob": -0.4, "no_speech_prob": 0.3}],
+            "segments": [{"text": " The largest is our kitc", "avg_logprob": -0.2, "no_speech_prob": 0.1},
+                         {"text": "hen,\n which is big.", "avg_logprob": -0.4, "no_speech_prob": 0.3}],
             "language_probabilities": {"ja": 0.9, "en": 0.05, "zz": 0.01}}, "auto")
-        self.assertEqual(answer.text, "The largest is Honshu, which is big.")
+        self.assertEqual(answer.text, "The largest is our kitchen, which is big.")
         self.assertEqual((answer.language, answer.language_code, answer.language_probability), ("Japanese", "ja", 0.9))
         self.assertEqual(answer.no_speech_prob, 0.3)
         self.assertTrue(-0.4 < answer.avg_logprob < -0.2)
@@ -633,6 +635,187 @@ class VoiceDetectorTest(unittest.TestCase):
 
 
 CLIPS = Path(os.environ.get("VOICECAPTIONS_CLIPS", "nothing"))
+
+
+FAKE_SERVER = r"""
+import ctypes, json, os, sys, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+kind, args = sys.argv[1], sys.argv[2:]
+if os.path.exists("gone"): kind = "no card"
+sent_before = []
+def end(code):
+    sys.stdout.flush(); ctypes.windll.kernel32.ExitProcess(ctypes.c_uint(code))
+if kind == "old": end(0xC000001D)
+if kind == "no file": end(0xC0000135)
+if kind == "damaged": end(0xC000007B)
+if kind != "no card":
+    print("ggml_vulkan: Found 3 Vulkan devices:")
+    print("ggml_vulkan: 0 = Intel(R) Iris(R) Xe Graphics (Intel Corporation) | uma: 1 | fp16: 1")
+    if kind != "hidden":
+        print("ggml_vulkan: 1 = NVIDIA GeForce RTX 3050 (NVIDIA) | uma: 0 | fp16: 1")
+        print("ggml_vulkan: 2 = NVIDIA GeForce RTX 4070 (NVIDIA) | uma: 0 | fp16: 1")
+if "none" in args: end(3)
+safe = "-nfa" in args and os.environ.get("GGML_VK_DISABLE_COOPMAT") == os.environ.get("GGML_VK_DISABLE_COOPMAT2") == "1"
+if kind == "crash" and not safe: end(0xC0000005)
+if kind == "memory" and "large" in args[args.index("-m") + 1]:
+    print("ggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory"); end(0xC0000409)
+print("whisper_backend_init_gpu: no GPU found" if kind == "no card" else "using device " + args[args.index("--device") + 1])
+class Answer(BaseHTTPRequestHandler):
+    def do_GET(self):
+        sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        sent_before.append(bool(sent))
+        if sent and (kind == "slow" or kind == "slow once" and sum(sent_before) == 2 or kind == "slow best" and "large" in args[args.index("-m") + 1]): time.sleep(0.4)
+        if sent and kind == "hang" and not safe: time.sleep(60)
+        body = json.dumps({"segments": []}).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    do_POST = do_GET
+    def log_message(self, *_): pass
+sys.stdout.flush()
+HTTPServer(("127.0.0.1", int(args[args.index("--port") + 1])), Answer).serve_forever()
+"""
+
+
+class OtherPcTest(unittest.TestCase):
+    """PCs that are not here: other graphics cards, too little memory, old processors, bad drivers."""
+
+    def start(self, kind: str, model: str = "best", **options) -> SpeechEngine:
+        class Engine(SpeechEngine):
+            _FIRST_SECONDS = 1
+            _SLOW_SECONDS = 0.3
+
+            def _command(self, *arguments):
+                return [sys.executable, "-I", "-c", FAKE_SERVER, kind, *super()._command(*arguments)[1:]]
+
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("engine/bin/Release/whisper-server.exe", "models/ggml-large-v3.bin", "models/ggml-medium-q5_0.bin"):
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).touch()
+        self.told, self.notes = [], []
+        engine = Engine(folder, model, lambda *status: self.told.append(status), on_note=self.notes.append, **options)
+        self.addCleanup(engine.stop)
+        cards = [pc.Card("NVIDIA GeForce RTX 4070", "1", 12 * pc.GB), pc.Card("NVIDIA GeForce RTX 3050", "1", 4 * pc.GB)]
+        self.enterContext(mock.patch.object(pc, "cards", return_value=cards))
+        self.enterContext(self.assertLogs("voicecaptions.speech"))
+        engine.start()
+        return engine
+
+    def test_the_fastest_card_is_used(self):
+        engine = self.start("fine")
+        self.assertTrue(wait_for(lambda: engine.ready, 20))
+        self.assertEqual(engine._card, (2, "NVIDIA GeForce RTX 4070"))
+        self.assertEqual(engine.summary, "Speech AI in use: Best, on NVIDIA GeForce RTX 4070, safe graphics mode off")
+        self.assertEqual(([state for state, _ in self.told], self.notes), (["waiting", "ok"], []))
+
+    def test_too_little_graphics_memory(self):
+        engine = self.start("memory")
+        self.assertTrue(wait_for(lambda: engine.ready, 20))
+        self.assertIn("Speech AI in use: Fast", engine.summary)
+        self.assertIn("The Fast AI is used until", self.notes[0])
+        self.assertNotIn("error", [state for state, _ in self.told])
+
+    def test_a_driver_that_crashes(self):
+        engine = self.start("crash")
+        self.assertTrue(wait_for(lambda: engine.ready, 30))
+        self.assertIn("Best", engine.summary)
+        self.assertIn("safe graphics mode on", engine.summary)
+        self.assertEqual(len(self.notes), 1)
+
+    def test_safe_mode_from_the_start(self):
+        engine = self.start("crash", safe=True)
+        self.assertTrue(wait_for(lambda: engine.ready, 20))
+        self.assertEqual(self.notes, [])
+
+    def test_a_card_that_is_too_slow_for_the_best_ai(self):
+        engine = self.start("slow best")
+        self.assertTrue(wait_for(lambda: engine.ready, 20))
+        self.assertIn("Speech AI in use: Fast", engine.summary)
+        self.assertEqual(self.notes, ["The graphics card is too slow for the Best AI. "
+                                      "The Fast AI is used until you open the program again."])
+
+    def test_a_card_that_is_slow_only_once(self):
+        engine = self.start("slow once")
+        self.assertTrue(wait_for(lambda: engine.ready, 20))
+        self.assertIn("Best", engine.summary)
+        self.assertEqual(self.notes, [])
+
+    def test_a_card_that_is_away_for_a_moment(self):
+        engine = self.start("fine")
+        self.assertTrue(wait_for(lambda: engine.ready, 20))
+        gone = engine._model.with_name("gone")   # as during an update of the driver
+        gone.touch()
+        engine._process.kill()
+        self.assertTrue(wait_for(lambda: self.told[-1] == ("error", SpeechEngine._NO_CARD), 20))
+        gone.unlink()
+        self.assertTrue(wait_for(lambda: engine.ready, 20))
+        self.assertEqual((engine._card[0], self.told[-1][0]), (2, "ok"))
+
+    def test_crashes_before_a_long_good_run_are_forgotten(self):
+        engine = self.start("fine")
+        self.assertTrue(wait_for(lambda: engine.ready, 20))
+        engine._GOOD_RUN, engine._crashes, first = 0, 5, engine._process
+        first.kill()
+        self.assertTrue(wait_for(lambda: engine.ready and engine._process is not first, 20))
+        self.assertIn("safe graphics mode off", engine.summary)
+
+    def test_a_card_that_is_slow_with_both(self):
+        engine = self.start("slow")
+        self.assertTrue(wait_for(lambda: engine.ready, 20))
+        self.assertIn("Speech AI in use: Fast", engine.summary)
+        self.assertIn("captions come late", self.notes[-1])
+
+    def test_a_driver_that_hangs(self):
+        engine = self.start("hang")
+        self.assertTrue(wait_for(lambda: engine.ready, 30))
+        self.assertIn("safe graphics mode on", engine.summary)
+        self.assertIn("Speech AI in use: Fast", engine.summary)
+        self.assertEqual(len(self.notes), 2)
+
+    def test_a_laptop_that_hides_the_fast_card(self):
+        engine = self.start("hidden")
+        self.assertTrue(wait_for(lambda: engine.ready, 20))
+        self.assertEqual(engine._card, (0, "Intel(R) Iris(R) Xe Graphics"))
+        self.assertIn("not the NVIDIA GeForce RTX 4070", self.notes[0])
+        self.assertIn("Not used: NVIDIA GeForce RTX 4070", engine.summary)
+
+    def test_windows_shows_no_error_boxes(self):
+        ctypes.windll.kernel32.SetErrorMode(0)
+        engine = self.start("fine")
+        self.assertTrue(wait_for(lambda: engine.ready, 20))
+        self.assertEqual(ctypes.windll.kernel32.GetErrorMode() & 3, 3)
+
+    def test_reasons_that_stay_are_named_once(self):
+        for kind, words in (("old", "processor cannot run"), ("no file", "missing or damaged"),
+                            ("damaged", "missing or damaged"), ("no card", "No graphics card")):
+            with self.subTest(kind):
+                engine = self.start(kind)
+                self.assertTrue(wait_for(lambda: self.told and self.told[-1][0] == "error", 20))
+                self.assertIn(words, self.told[-1][1])
+                self.assertTrue(wait_for(lambda: not engine._thread.is_alive(), 5))
+                self.assertFalse(engine.ready)
+
+    def test_a_processor_without_avx2(self):
+        with mock.patch.object(pc, "processor_fits", return_value=False):
+            self.start("fine")
+            self.assertTrue(wait_for(lambda: self.told, 5))
+        self.assertEqual(self.told, [("error", SpeechEngine._TOO_OLD)])
+
+
+class PcTest(unittest.TestCase):
+    def test_this_pc(self):
+        text = pc.describe()
+        self.assertIn("Processor: ", text)
+        self.assertNotIn(os.environ["USERNAME"].lower(), text.lower())
+        self.assertTrue(pc.processor_fits())
+
+    def test_cards_that_are_no_longer_in_the_pc(self):
+        self.assertTrue(pc.cards())
+        with mock.patch.object(pc, "_present", return_value=set()):
+            self.assertEqual(pc.cards(), [])
+
+    def test_the_first_ai_size(self):
+        for memory, size in (((), "fast"), ((0.5,), "fast"), ((4,), "fast"), ((8,), "fast"), ((10,), "best"), ((24, 0.5), "best")):
+            with mock.patch.object(pc, "cards", return_value=[pc.Card("x", "1", int(m * pc.GB)) for m in memory]):
+                self.assertEqual(pc.suggested_model(), size, memory)
 
 
 @unittest.skipUnless(os.environ.get("VOICECAPTIONS_ENGINE_TEST") == "1" and CLIPS.is_dir(), "needs the graphics card")

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import math
+import statistics
 import threading
 import time
 import unicodedata
@@ -31,6 +32,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from . import __version__
 from .events import Caption, SoundEvent, Source
 from .settings import Settings
 
@@ -105,6 +107,7 @@ QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::su
 #heading {{ font-size: 24px; font-weight: 700; }}
 #section {{ font-size: 18px; font-weight: 700; color: {ACCENT}; }}
 #note {{ font-size: 16px; color: {DIM}; }}
+#pc {{ font-size: 16px; }}
 #counter {{ font-size: 16px; font-weight: 600; color: {DIM}; }}
 #counter[over="true"] {{ color: {WARN}; }}
 """
@@ -1470,12 +1473,18 @@ class SettingsPage(Page):
         self._switch(box, "live", "Show words while people talk", "Dim words can still change. White words are done. (?) means: this may be wrong.")
 
         box = self.card("AI size")
-        self.models = {"best": Row("choice", "Best", "The most correct words"),
-                       "fast": Row("choice", "Fast", "Use this when VR is slow")}
+        self.models = {"best": Row("choice", "Best", "The most correct words. Uses 4 GB of graphics memory."),
+                       "fast": Row("choice", "Fast", "Use this when VR is slow. Uses 1 GB.")}
         for model, row in self.models.items():
             row.setChecked(settings.model == model)
             row.clicked.connect(lambda _=False, model=model: self._pick_model(model))
         box.addWidget(RowGrid(list(self.models.values()), 400))
+        self._switch(box, "safe_graphics", "Safe graphics mode",
+                     "A little slower. Use this when captions stop, repeat words or make no sense.")
+        self.engine = _label("", "note", wrap=True)
+        self.engine.setContentsMargins(16, 4, 16, 8)
+        self.engine.hide()
+        box.addWidget(self.engine)
 
         box = self.card("Caption window")
         self.text_size = TextSize(settings.font_size)
@@ -1511,8 +1520,45 @@ class SettingsPage(Page):
         self.set_xsoverlay("waiting", "")
         self._switch(box, "xs_sounds", "Pop up for sounds", "A small message in VR")
         self._switch(box, "xs_captions", "Pop up for translated words", "Useful when this window is not pinned in VR")
+
+        box = self.card("About", "This is a dev version, tested on very few PCs. If something is wrong, send this text "
+                                 "with your report. It has no names and no captions.")
+        self.delays: deque[float] = deque(maxlen=50)   # of the last captions, in seconds
+        self.pc = _label("", "pc", wrap=True)
+        self.pc.setContentsMargins(16, 4, 16, 8)
+        box.addWidget(self.pc)
+        self.copy_pc = _button("Copy PC info", "copy")
+        self.copy_pc.clicked.connect(self._copy_pc)
+        self._copied = QTimer(self, interval=2_000, singleShot=True)
+        self._copied.timeout.connect(lambda: self.copy_pc.setText("Copy PC info"))
+        line = QHBoxLayout()
+        line.setContentsMargins(16, 0, 16, 8)
+        line.addWidget(self.copy_pc)
+        line.addStretch(1)
+        box.addLayout(line)
+        free = _label("Voice Captions is free (MIT licence). It uses Qt (LGPL 3) and other free parts. "
+                      "Their licences are in THIRD-PARTY-NOTICES.md and the folder licenses.", "note", wrap=True)
+        free.setContentsMargins(16, 0, 16, 8)
+        box.addWidget(free)
+        self.set_pc(f"Voice Captions {__version__}")
         self.finish()
         self.refresh()
+
+    def set_pc(self, text: str) -> None:
+        self.pc.setText(text)
+
+    def set_engine(self, text: str) -> None:
+        """What really runs: it can differ from the choice, for example when the memory was too small."""
+        self.engine.setText(text)
+        self.engine.show()
+
+    def _copy_pc(self) -> None:
+        text = "\n".join(filter(None, (self.pc.text(), self.engine.text())))
+        if self.delays:
+            text += f"\nUsual delay: {statistics.median(self.delays):.1f} seconds"
+        QGuiApplication.clipboard().setText(text)
+        self.copy_pc.setText("Copied")
+        self._copied.start()
 
     def _switch(self, box: QVBoxLayout, name: str, title: str, note: str = "", warning: bool = False) -> None:
         row = Row("switch", title, note, warning=warning)
@@ -1566,7 +1612,7 @@ class CaptionWindow(QWidget):
         self._notice_timer = QTimer(self, interval=12_000, singleShot=True)
         self._notice_timer.timeout.connect(lambda: self.set_status("notice", "ok", ""))
 
-        self.setWindowTitle(TITLE)
+        self.setWindowTitle(f"{TITLE} (dev)" if "dev" in __version__ else TITLE)
         self.setWindowIcon(_app_icon())
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, settings.on_top)
@@ -1626,6 +1672,8 @@ class CaptionWindow(QWidget):
 
     def show_caption(self, caption: Caption) -> None:
         self.view.show_caption(caption)
+        if caption.final:
+            self.settings_page.delays.append(caption.delay)
 
     def show_sound(self, sound: SoundEvent) -> None:
         if self.settings.sounds and sound.key not in self.settings.sounds_off:
@@ -1634,6 +1682,12 @@ class CaptionWindow(QWidget):
     def set_status(self, part: str, state: str, message: str) -> None:
         if part == "xsoverlay":
             self.settings_page.set_xsoverlay(state, message)
+            return
+        if part == "pc":
+            self.settings_page.set_pc(message)
+            return
+        if part == "engine":
+            self.settings_page.set_engine(message)
             return
         self._status[part] = (state, _clean(message))
         if part == "notice":

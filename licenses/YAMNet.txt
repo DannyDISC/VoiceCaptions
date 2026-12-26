@@ -1,0 +1,25 @@
+YAMNet (models/yamnet.onnx and models/yamnet_class_map.csv)
+
+Notice at the top of Google's YAMNet code, yamnet.py:
+
+Copyright 2019 The TensorFlow Authors All Rights Reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+Notice of the ONNX version: Copyright 2022 Google LLC. Licensed under Apache 2.0.
+
+Changes: audiomagic converted the TensorFlow model to ONNX with tf2onnx (opset 15).
+The weights were not changed, and yamnet_class_map.csv was not changed.
+Voice Captions uses both files as audiomagic published them. Google has no NOTICE file for YAMNet.
+
+The full Apache License 2.0 is in Apache-2.0.txt. The licence of the class names is in CC-BY-SA-4.0.txt.

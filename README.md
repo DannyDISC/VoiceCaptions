@@ -4,7 +4,23 @@ Live English captions for any voice on your PC, plus labels for sounds such as b
 It works with VRChat, Discord, YouTube, games and other programs. Everything runs on your own PC.
 No voice is sent to the internet. Text only leaves your PC when you send it to VRChat.
 
+> **This is a dev version (1.1.0-dev), not a finished program.** It was tested on only one PC:
+> AMD Radeon RX 7900 XT, AMD Ryzen 7 7800X3D, Windows 11. NVIDIA and Intel should work, but **nobody has tested them yet**.
+> If you try it, please [tell us how it went](#help-to-test).
+
 **New PC?** First do the steps in [Get it from GitHub](#get-it-from-github), near the end of this page.
+
+## Which PCs
+
+| Part | What should work |
+|---|---|
+| Windows | Windows 11, 64-bit |
+| Graphics card | A card with Vulkan and a new driver. **NVIDIA** GeForce RTX 30, 40 and 50 (newer ones probably too), **AMD** Radeon RX, **Intel** Arc. Tested until now: only the RX 7900 XT. |
+| Graphics memory | 1 GB free for the **Fast** AI, 4 GB free for the **Best** AI. In VR, use **Fast** if the card has 8 GB or less. |
+| Processor | **Every AMD Ryzen. Intel Core from 2013 or newer, and Core Ultra.** Some old or cheap ones (many Pentium and Celeron) cannot run it. The program tells you. |
+
+The program chooses the fastest graphics card and the AI size by itself. Graphics chips inside the processor may work, but
+captions can come late. Without a graphics card for Vulkan it does not work: the processor alone is too slow for live captions.
 
 ## Start
 
@@ -72,22 +88,46 @@ Swear words are not hidden.
 |---|---|
 | "Some files are missing or damaged" | Double click **Download Files.bat**. It gets only what is needed. |
 | "Voice Captions is already open" | Look for it in the taskbar. |
-| "The speech AI cannot start", or a Windows message about **vulkan-1.dll** | Install the newest driver for your graphics card and restart the PC. The card must support Vulkan. |
+| "No graphics card for the speech AI was found" | Install the newest driver for your graphics card and restart the PC. The card must support Vulkan. |
+| "This PC's processor cannot run the speech AI" | The speech AI needs AMD Ryzen, or Intel Core from 2013 or newer (AVX2). |
+| "The speech AI cannot start", or "The graphics card is too slow, or its driver hangs" | 1. Choose **Settings > AI size > Fast**. 2. Turn on **Safe graphics mode**. 3. Install the newest driver for your graphics card. 4. If nothing helps, please send a [test report](#help-to-test). |
+| "The Fast AI is used until you open the program again" | The graphics card was too full or too slow for the **Best** AI. Close games, then open the program again. |
+| Captions stop, repeat the same words, or make no sense | Turn on **Settings > AI size > Safe graphics mode**. |
+| "There is not enough graphics memory" | Close other games and programs, or choose **Settings > AI size > Fast**. |
+| A laptop uses the slow graphics chip | **Windows Settings > System > Display > Graphics**: add `whisper-server.exe` (in the folder `engine\bin\Release`) and choose **High performance**. Then close Voice Captions and open it again. |
 | VRChat does not show my text | Turn on OSC in VRChat (see above). |
-| Something else | `log.txt` in this folder has the errors. It never has words that people said. |
+| Something else | `log.txt` in this folder has the errors. If the program did not open, look for `crash.txt`. They never have words that people said. But they can have a name, for example the name of your headset. Delete names before you send them. |
+
+## Help to test
+
+Every report helps, also "it works". We most need **NVIDIA RTX 30, 40 and 50**, **Intel** processors, and **laptops**.
+
+1. In the program, open **Settings**, go to **About** at the end, and press **Copy PC info**.
+   It has your Windows, processor, graphics card, driver and AI size. It has no names and no captions.
+   If the program does not open, write down your processor and graphics card.
+2. On GitHub, open **Issues > New issue > Test report**, paste it, and say what was good and what was wrong.
+
+## Licence
+
+The code of Voice Captions is free for everyone: use it, change it and share it, also in your own programs ([MIT licence](LICENSE)).
+The other parts have their own licences. All of them, with their sources, are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+This is an independent project. It is not made by, connected to or approved by VRChat, XSOverlay, Valve, Discord, OpenAI,
+Google, Microsoft, NVIDIA, AMD or Intel. The code was written with the help of an AI (Claude).
 
 ## What it is made of
 
 | Part | Made by | Licence |
 |---|---|---|
 | Whisper large-v3 and medium (speech AI) | OpenAI, files from the whisper.cpp project | MIT |
-| whisper.cpp v1.8.4 (runs the AI on the AMD card) | ggml-org, built by the Lemonade project | MIT |
+| whisper.cpp, between 1.8.3 and 1.8.4 (runs the AI on the graphics card) | ggml-org, built by the Lemonade project | MIT |
+| ONNX Runtime (runs the two small AIs; its usage reports to Microsoft are turned off) | Microsoft | MIT |
 | YAMNet (sound labels) | Google, converted by audiomagic | Apache 2.0 |
 | Silero VAD (hears when someone talks) | Silero | MIT |
 | Qt for Python (the window) | The Qt Company | LGPL 3 |
 | Python 3.12 (runs the program, in the folder `python`) | Python Software Foundation | PSF |
 
-It needs Windows 11 and a graphics card with Vulkan. You do not need to install Python.
+You do not need to install Python.
 
 ## Get it from GitHub
 

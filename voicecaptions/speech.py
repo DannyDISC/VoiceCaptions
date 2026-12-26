@@ -2,7 +2,7 @@
 
 SpeechPipeline.feed() gets the sound. A small voice detector (Silero) marks where people speak, the
 Segmenter cuts that into sentences, and one worker thread sends them to SpeechEngine, which runs
-whisper-server.exe on the graphics card. Nothing leaves this PC, and no text is written to the log.
+whisper-server.exe on the graphics card (AMD, NVIDIA or Intel, through Vulkan). Nothing leaves this PC, and no text is written to the log.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import io
 import itertools
 import json
 import logging
+import os
 import re
 import socket
 import subprocess
@@ -30,6 +31,7 @@ from pathlib import Path
 import numpy as np
 import onnxruntime
 
+from . import pc
 from .events import BLOCK, SAMPLE_RATE, Caption
 
 log = logging.getLogger("voicecaptions.speech")
@@ -163,8 +165,16 @@ class _TiedProcesses:
 
 # ---------------------------------------------------------------- the engine
 
+class _CannotRun(Exception):
+    """A reason that does not go away by trying again. Its text is for the person."""
+
+
 class SpeechEngine:
-    """Owns whisper-server.exe: starts it, restarts it when it dies, and sends it sound."""
+    """Owns whisper-server.exe: starts it, restarts it when it dies, and sends it sound.
+
+    It also helps itself on PCs that nobody has tested: it picks the fastest graphics card, takes the
+    smaller AI when the memory is too small, and after crashes leaves out what drivers have trouble with.
+    """
 
     MODELS = {"best": "ggml-large-v3.bin", "fast": "ggml-medium-q5_0.bin"}
 
@@ -173,12 +183,34 @@ class SpeechEngine:
     _MAX_REFUSED = 5          # in a row; each sentence is tried three times
     _STABLE_SECONDS = 60.0
     _MAX_WAIT = 30.0
+    _MAX_CRASHES = 2          # then the safe graphics mode is used
+    _FIRST_SECONDS = 60       # the first request makes the graphics programs, which some drivers do slowly
+    _GOOD_RUN = 600           # after this many seconds without trouble, crashes before it are forgotten
+    _SLOW_SECONDS = 5         # a card that needs this long for one request is too slow for the Best AI
 
-    def __init__(self, root: Path, model: str, on_status: Callable[[str, str], None]) -> None:
+    _CARD = re.compile(rb"ggml_vulkan: (\d+) = (.+) \(.*\) \| uma: (\d)")
+    _NEW_DRIVER = "Install the newest driver for your graphics card, then restart the PC."
+    _TOO_OLD = ("This PC's processor cannot run the speech AI. It needs AMD Ryzen, or Intel Core from 2013 or newer. "
+                "Many Pentium and Celeron processors cannot do it.")
+    _DAMAGED = ('Speech AI files are missing or damaged. Open "Download Files.bat" to get them again. '
+                "Then close Voice Captions and open it again.")
+    _NO_CARD = "No graphics card for the speech AI was found. " + _NEW_DRIVER
+    _NO_ANSWER = "The graphics card is too slow for the speech AI, or its driver hangs. " + _NEW_DRIVER
+    _NO_MEMORY = "There is not enough graphics memory for the speech AI. Close other programs or games."
+    _OLD_PROCESSOR, _NO_FILE, _BAD_FILE = 0xC000001D, 0xC0000135, 0xC000007B   # exit codes of Windows
+
+    def __init__(self, root: Path, model: str, on_status: Callable[[str, str], None], safe: bool = False,
+                 on_note: Callable[[str], None] = lambda _message: None) -> None:
         self._exe = Path(root) / "engine" / "bin" / "Release" / "whisper-server.exe"
         self._model = Path(root) / "models" / self.MODELS.get(model, self.MODELS["best"])
-        self._knows_cantonese = self._model.name == self.MODELS["best"]
+        self._safe = safe
+        self._card: tuple[int, str] | None = None   # number and name of the graphics card
+        self._hidden_card = ""      # a faster one that the engine cannot see
+        self._trouble = ""          # of the last start: "no card", "memory", "slow" or "hangs"
+        self._crashes = 0
+        self._worked = False        # it was ready at least once, so this PC can do it
         self._on_status = on_status
+        self._on_note = on_note
         self._ready = threading.Event()
         self._stop = threading.Event()
         self._request = threading.Lock()
@@ -194,7 +226,18 @@ class SpeechEngine:
     def ready(self) -> bool:
         return self._ready.is_set()
 
+    @property
+    def summary(self) -> str:
+        """What runs where, for the settings page and for a problem report."""
+        name = {file: name for name, file in self.MODELS.items()}[self._model.name].capitalize()
+        card = self._card[1] if self._card else "unknown graphics card"
+        text = f"Speech AI in use: {name}, on {card}, safe graphics mode {'on' if self._safe else 'off'}"
+        return f"{text}\nNot used: {self._hidden_card} (see README.md, Problems)" if self._hidden_card else text
+
     def start(self) -> None:
+        # Without this, Windows itself shows error boxes, again and again, when a file of the engine is missing
+        # or damaged, or when it crashes. The engine gets this setting from this program.
+        ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002)   # SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX
         with self._state:
             if self._thread and self._thread.is_alive():
                 return
@@ -223,7 +266,7 @@ class SpeechEngine:
             return None
         if language not in LANGUAGES:
             language = "auto"   # the server crashes on a code that it does not know
-        if language == "yue" and not self._knows_cantonese:
+        if language == "yue" and self._model.name != self.MODELS["best"]:
             language = "zh"
         with self._request:
             if not self.ready:
@@ -234,6 +277,8 @@ class SpeechEngine:
                 if self._stop.is_set():
                     return None
                 log.warning("the speech server did not answer (%s)", type(error).__name__)
+                if isinstance(error, TimeoutError):
+                    self._crashes += 1
                 # It is dead or it hangs. Ending it makes the supervisor start a new one.
                 self._ready.clear()
                 self._kill()
@@ -252,7 +297,8 @@ class SpeechEngine:
 
     # ---- requests
 
-    def _post(self, audio: np.ndarray, language: str, detect: bool = True, timestamps: bool = True) -> dict:
+    def _post(self, audio: np.ndarray, language: str, detect: bool = True, timestamps: bool = True,
+              seconds: float | None = None) -> dict:
         fields = {
             "response_format": "verbose_json",
             "language": language,
@@ -271,7 +317,7 @@ class SpeechEngine:
                  "Content-Type: audio/wav\r\n\r\n").encode()
         body += _wav(audio)
         body += f"\r\n--{edge}--\r\n".encode()
-        connection = http.client.HTTPConnection("127.0.0.1", self._port, timeout=self._REQUEST_SECONDS)
+        connection = http.client.HTTPConnection("127.0.0.1", self._port, timeout=seconds or self._REQUEST_SECONDS)
         try:
             connection.request("POST", self._secret + "/inference", bytes(body),
                                {"Content-Type": f"multipart/form-data; boundary={edge}"})
@@ -289,19 +335,121 @@ class SpeechEngine:
         while not self._stop.is_set():
             ran = 0.0
             try:
+                if not pc.processor_fits():
+                    raise _CannotRun(self._TOO_OLD)
                 ran = self._serve(failures)
+            except _CannotRun as reason:
+                log.error("the speech AI cannot run on this PC: %s", reason)
+                self._ready.clear()
+                self._kill()
+                self._tell("error", str(reason))
+                return
             except Exception:
                 log.exception("the speech server could not run")
             self._ready.clear()
             self._kill()
             if self._stop.is_set():
                 break
+            if ran >= self._GOOD_RUN:
+                self._crashes = min(self._crashes, 1)
+            if self._help_itself():
+                failures = 0
+                continue
             failures = 1 if ran >= self._STABLE_SECONDS else failures + 1
-            if failures >= 3:
+            if self._trouble == "memory":
+                self._tell("error", self._NO_MEMORY)
+            elif self._trouble == "no card":
+                self._tell("error", self._NO_CARD)
+            elif self._trouble == "hangs":
+                self._tell("error", self._NO_ANSWER)
+            elif failures >= 3:
                 self._tell("error", "The speech AI cannot start. Trying again soon.")
             else:
                 self._tell("waiting", "The speech AI stopped. Starting it again.")
             self._stop.wait(min(2.0 ** (failures - 1), self._MAX_WAIT))
+
+    def _help_itself(self) -> bool:
+        """After a bad end: change what probably caused it. False if there is nothing to change."""
+        if self._trouble in ("memory", "slow", "hangs") and self._model.name == self.MODELS["best"]:
+            self._model = self._model.with_name(self.MODELS["fast"])
+            reason = ("There is not enough graphics memory" if self._trouble == "memory"
+                      else "The graphics card is too slow")
+            self._note(f"{reason} for the Best AI. The Fast AI is used until you open the program again.")
+        elif self._crashes >= self._MAX_CRASHES and not self._safe:
+            self._safe = True
+            self._note("The speech AI stopped two times. It uses the safe graphics mode until you close the program. "
+                       "To keep this mode, turn it on in Settings.")
+        else:
+            return False
+        return True
+
+    def _note(self, message: str) -> None:
+        log.warning("%s", message)
+        if not self._stop.is_set():
+            self._on_note(message)
+
+    def _command(self, *options: str) -> list[str]:
+        # Flash attention gave some NVIDIA cards repeated text.
+        return [str(self._exe), *options, *(["-nfa"] if self._safe else [])]
+
+    def _environment(self) -> dict[str, str]:
+        # In laptops with two graphics chips, these parts of the drivers can hide the fast one.
+        change = {"DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1": "1", "DISABLE_LAYER_NV_OPTIMUS_1": "1"}
+        if self._safe:   # without the matrix units of the card: some drivers, mostly for RTX 50, crash there
+            change |= {"GGML_VK_DISABLE_COOPMAT": "1", "GGML_VK_DISABLE_COOPMAT2": "1"}
+        return {**os.environ, **change}
+
+    def _find_card(self) -> int:
+        """The number of the fastest graphics card.
+
+        The engine itself takes the first one, and in a laptop that is often the slow one inside the
+        processor. Asked for a model that does not exist, it lists the cards and ends at once.
+        """
+        if self._card is None:
+            try:
+                listing = subprocess.run(self._command("-m", "none"), cwd=self._model.parent, timeout=30,
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                         creationflags=subprocess.CREATE_NO_WINDOW, env=self._environment())
+            except (OSError, subprocess.TimeoutExpired):
+                return 0
+            self._check_exit_code(listing.returncode)
+            memory = {card.name: card.memory for card in pc.cards()}
+            found = [(shared == b"0", memory.get(name.decode("utf-8", "replace"), 0), -int(number),
+                      name.decode("utf-8", "replace")) for number, name, shared in self._CARD.findall(listing.stdout)]
+            if not found:
+                return 0   # the real start tells more
+            own_memory, _, number, name = max(found)
+            self._card = (-number, name)
+            log.info("graphics cards: %s; used: %s", ", ".join(card[3] for card in found), name)
+            hidden = [card for card, size in memory.items() if size >= 2 * pc.GB and card != name]
+            if hidden and not own_memory:
+                self._hidden_card = hidden[0]
+                self._note(f"The speech AI uses the slow graphics chip, not the {hidden[0]}. "
+                           'To change this, look for "laptop" in README.md.')
+        return self._card[0]
+
+    def _check_exit_code(self, code: int | None) -> None:
+        if code == self._OLD_PROCESSOR:
+            raise _CannotRun(self._TOO_OLD)
+        if code in (self._NO_FILE, self._BAD_FILE):
+            if pc.has_vulkan():
+                raise _CannotRun(self._DAMAGED)
+            self._trouble = "no card"
+
+    def _look_back(self, process: subprocess.Popen, last_words: deque[bytes], was_ready: bool) -> None:
+        """Find out why the server ended or did not start."""
+        code, words = process.poll(), b" | ".join(last_words).decode("utf-8", "replace")
+        log.error("the speech server %s (exit code %s): %s", "ended" if was_ready else "did not start", code, words)
+        self._check_exit_code(code)
+        if self._trouble == "no card":
+            self._card = None
+            if not self._worked:
+                raise _CannotRun(self._NO_CARD)
+            return   # the driver is updated now, or a laptop turned the card off: look again soon
+        if "OutOfDeviceMemory" in words or "failed to allocate" in words:
+            self._trouble = "memory"
+        elif self._trouble == "hangs" or code not in (None, 1):   # 1: it was ended by this program
+            self._crashes += 1
 
     def _serve(self, failures: int) -> float:
         """Run the server once, until it ends. Returns how many seconds it was ready."""
@@ -320,15 +468,18 @@ class SpeechEngine:
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             self._port = probe.getsockname()[1]
+        card = self._find_card()
+        self._trouble, self._loaded = "", False
         job = _TiedProcesses()
         try:
             # The model is given by name from its own folder, because the server cannot open a path
             # with letters outside the Windows code page (for example Japanese on a German PC).
             process = subprocess.Popen(
-                [str(self._exe), "-m", self._model.name, "--host", "127.0.0.1", "--port", str(self._port),
-                 "-l", "auto", "-tr", "-t", "4", "-mc", "0", "--request-path", self._secret],
+                self._command("-m", self._model.name, "--host", "127.0.0.1", "--port", str(self._port),
+                              "-l", "auto", "-tr", "-t", "4", "-mc", "0", "--request-path", self._secret,
+                              "--device", str(card)),
                 cwd=self._model.parent, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
+                stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW, env=self._environment())
             with self._state:
                 self._process = process
             job.add(process)
@@ -341,42 +492,41 @@ class SpeechEngine:
             if not self._wait_until_loaded(process):
                 if not self._stop.is_set():
                     reader.join(1)
-                    log.error("the speech server did not start (exit code %s): %s", process.poll(),
-                              b" | ".join(last_words).decode("utf-8", "replace"))
+                    self._look_back(process, last_words, was_ready=False)
                 return 0.0
             since = time.monotonic()
+            self._worked = True
             self._ready.set()
             self._tell("ok", "Ready")
             process.wait()
             if not self._stop.is_set():
                 reader.join(1)
-                log.error("the speech server ended (exit code %s): %s", process.returncode,
-                          b" | ".join(last_words).decode("utf-8", "replace"))
+                self._look_back(process, last_words, was_ready=True)
             return time.monotonic() - since
         finally:
             self._ready.clear()
             job.close()   # this ends the server too, if it still runs
 
-    @staticmethod
-    def _drain(process: subprocess.Popen, last_words: deque[bytes]) -> None:
+    def _drain(self, process: subprocess.Popen, last_words: deque[bytes]) -> None:
         """Read the output, or the server would block when the pipe is full. It has no spoken text in it."""
         with process.stdout:
             for line in process.stdout:
+                if b"no GPU found" in line:
+                    self._trouble = "no card"   # it would go on with the processor, which is far too slow
                 if line.strip() and not line.startswith((b"system_info", b"operator ()", b"whisper_full")):
                     last_words.append(line.strip())
 
     def _wait_until_loaded(self, process: subprocess.Popen) -> bool:
         limit = time.monotonic() + self._LOAD_SECONDS
-        while time.monotonic() < limit and process.poll() is None and not self._stop.is_set():
+        while time.monotonic() < limit and process.poll() is None and not self._stop.is_set() and not self._trouble:
             connection = http.client.HTTPConnection("127.0.0.1", self._port, timeout=1)
             try:
                 connection.request("GET", self._secret + "/health")
                 if connection.getresponse().status == 200:
-                    # The first request compiles the graphics programs and takes over 1 s. Do that now.
-                    warm_up = np.random.default_rng(0).normal(0, 0.01, 2 * SAMPLE_RATE).astype(np.float32)
-                    for _ in range(2):
-                        self._post(warm_up, "auto")
-                    return True
+                    return not self._trouble and self._warm_up()
+            except TimeoutError:
+                if self._loaded:
+                    self._trouble = "hangs"
             except ValueError:
                 return False   # another program answers on this port: start again with a new one
             except (OSError, http.client.HTTPException):
@@ -385,6 +535,26 @@ class SpeechEngine:
                 connection.close()
             self._stop.wait(0.1)
         return False
+
+    def _warm_up(self) -> bool:
+        """The first request makes the graphics programs. The second one shows how fast this card is."""
+        self._loaded = True
+        noise = np.random.default_rng(0).normal(0, 0.01, 2 * SAMPLE_RATE).astype(np.float32)
+        self._post(noise, "auto", seconds=self._FIRST_SECONDS)
+        needed = float("inf")
+        for _ in range(3):   # a game that loads can make one request slow
+            begin = time.monotonic()
+            self._post(noise, "auto")
+            needed = min(needed, time.monotonic() - begin)
+            if needed <= self._SLOW_SECONDS:
+                break
+        else:
+            log.warning("one request takes %.1f s", needed)
+            if self._model.name == self.MODELS["best"]:
+                self._trouble = "slow"
+                return False
+            self._note("This graphics card is slow, so captions come late.")
+        return True
 
     def _kill(self) -> None:
         with self._state:

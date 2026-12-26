@@ -1,0 +1,36 @@
+name: Test report
+description: Tell how Voice Captions works on your PC. "It works" helps too.
+title: "Test: "
+body:
+  - type: markdown
+    attributes:
+      value: Please do not write names of other people, or what they said.
+  - type: dropdown
+    id: works
+    attributes:
+      label: Does it work?
+      options:
+        - It works well
+        - It works, but something is wrong
+        - It does not work
+    validations:
+      required: true
+  - type: textarea
+    id: pc
+    attributes:
+      label: PC info
+      description: In the program, open Settings, go to About at the end, and press "Copy PC info". Paste it here. If the program does not open, write your processor and graphics card.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you do, and what was good or wrong?
+      placeholder: For example, I played a German video. The captions came after 1 second. In VR the game got slow.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: log.txt or crash.txt (only if something is wrong)
+      description: The last lines of these files, from the folder of the program. They have no captions, but they can have a name, for example the name of your headset. Delete names first.

@@ -11,12 +11,17 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyTitle("Voice Captions")]
 [assembly: AssemblyProduct("Voice Captions")]
 [assembly: AssemblyDescription("Voice Captions")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 DannyDISC, MIT licence")]
+[assembly: AssemblyVersion("0.0.0.0")]  // make_exe.py puts the real version here
+[assembly: AssemblyFileVersion("0.0.0.0")]
+[assembly: AssemblyInformationalVersion("VERSION")]
 
 static class Launcher
 {
     const uint AlteredSearchPath = 0x8;  // a DLL finds its own DLLs in its own folder
+
+    [DllImport("kernel32.dll")]
+    static extern uint SetErrorMode(uint mode);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     static extern IntPtr LoadLibraryExW(string path, IntPtr reserved, uint flags);
@@ -31,6 +36,7 @@ static class Launcher
     [STAThread]  // the window needs it for the clipboard
     static int Main(string[] given)
     {
+        SetErrorMode(0x0001 | 0x0002);  // no error boxes of Windows itself: this program has clearer ones
         string exe = Assembly.GetExecutingAssembly().Location;
         string root = Path.GetDirectoryName(exe);
 

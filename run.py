@@ -1,6 +1,7 @@
 """Starts Voice Captions. Normally you open "Voice Captions.exe", which runs this."""
 
 import ctypes
+import re
 import sys
 import traceback
 from pathlib import Path
@@ -14,11 +15,10 @@ def show_error(text: str) -> None:
 
 def bad_files() -> list[str]:
     """Names of files that are not there, or were only partly copied."""
-    from setup import FILES
+    from setup import FILES, bad_engine_files
     sizes = {path: size for path, _url, size, _digest in FILES}
     needed = [
         ROOT / "libs" / "installed.txt",
-        ROOT / "engine" / "bin" / "Release" / "whisper-server.exe",
         ROOT / "models" / "ggml-large-v3.bin",
         ROOT / "models" / "ggml-medium-q5_0.bin",
         ROOT / "models" / "silero_vad.onnx",
@@ -28,7 +28,7 @@ def bad_files() -> list[str]:
     return [
         path.name for path in needed
         if not path.is_file() or sizes.get(path) not in (None, path.stat().st_size)
-    ]
+    ] + bad_engine_files()
 
 
 def main() -> int:
@@ -48,12 +48,14 @@ def main() -> int:
         from voicecaptions.app import main as run
         return run(ROOT)
     except Exception:
-        details = traceback.format_exc()
+        # The name of the person's folder is often a real name. Python writes some paths with double backslashes.
+        home = re.escape(str(Path.home())).replace(r"\\", r"\\{1,2}")
+        details = re.sub(home, "%USERPROFILE%", traceback.format_exc(), flags=re.IGNORECASE)
         try:
             (ROOT / "crash.txt").write_text(details, encoding="utf-8")
         except OSError:
             pass  # the message below is what matters
-        show_error("Voice Captions could not start.\n\n" + details[-900:])
+        show_error("Voice Captions could not start. The error is also in crash.txt.\n\n" + details[-900:])
         return 1
 
 
