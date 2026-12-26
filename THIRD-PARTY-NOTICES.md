@@ -77,6 +77,8 @@ These files belong to Microsoft and are not open source:
 
 - `msvcp140*.dll`, `vcruntime140*.dll` and `vcomp140.dll` in `libs/PySide6`
 - the same files in `libs/shiboken6`
+- `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll` and `vcomp140.dll` copied from Qt for Python to `engine/bin/Release`
+- the first three of those files copied to `engine/translator/runtime` when using translation
 - `vcruntime140.dll` and `vcruntime140_1.dll` in `python`
 - the file whose name starts with `msvcp140` in `libs/numpy.libs`
 
@@ -91,7 +93,22 @@ https://huggingface.co/ggerganov/whisper.cpp/tree/5359861c739e955e79d9a303bcbc70
 
 The models are made by OpenAI (Copyright (c) 2022 OpenAI) and converted by the whisper.cpp project. The licence there is MIT. OpenAI's own pages say MIT (https://github.com/openai/whisper) and Apache-2.0 (Hugging Face). Both allow free use.
 
+## Optional caption translation
+
+These parts are downloaded from their original publishers only after the user chooses to download them.
+The app ZIP does not contain the optional translation engine or model.
+
+| Part | Version and source | Licence | Licence text |
+|---|---|---|---|
+| Tencent Hy-MT3 translation weights | [1.8B Q4_K_M](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/tree/02969629feae5b30a9c084179517a5de188f8862), unchanged | Apache-2.0 | `licenses/Hy-MT3.txt` |
+| llama.cpp and ggml | [b13368 Windows x64 Vulkan](https://github.com/ggml-org/llama.cpp/releases/tag/b13368), selected files unchanged | MIT for the project | `licenses/llama.cpp.txt` |
+| LLVM OpenMP (`libomp.dll`) | Included with that build, unchanged | Apache-2.0 WITH LLVM-exception and included notices | `licenses/LLVM-OpenMP.txt` |
+
+The translator runs without its web interface. The upstream DLL still contains embedded web assets
+and third-party code with their own terms. Review those notices before redistributing any upstream
+binaries. The build excludes the translator ZIP and its extracted files.
+
 ## Names of other companies
 
-Voice Captions is an independent project. It is not made by, connected to or approved by VRChat, XSOverlay, Valve (Steam, SteamVR), Discord, OpenAI, Google, Microsoft, NVIDIA, AMD or Intel. Their names are only used to say what the program works with.
+Voice Captions is an independent project. It is not made by, connected to or approved by VRChat, XSOverlay, Valve (Steam, SteamVR), Discord, OpenAI, Google, Microsoft, Tencent, NVIDIA, AMD or Intel. Their names are only used to say what the program works with.
 Qt is a registered trademark of The Qt Company Ltd. and its subsidiaries. All other trademarks belong to their owners.

@@ -7,12 +7,15 @@ import os
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
+from .languages import CAPTION_LANGUAGES
+
 
 @dataclass
 class Settings:
     # Listening
     source: str = "default"        # a Source.id
     language: str = "auto"         # "auto" or a Whisper code such as "de"
+    caption_language: str = "en"  # text after a sentence ends
     model: str = "best"            # "best" (large-v3) or "fast" (medium)
     live: bool = True              # show words while the person is still talking
     safe_graphics: bool = False    # for graphics drivers that give wrong text or crash
@@ -60,6 +63,8 @@ class Settings:
                     continue
             setattr(settings, f.name, value)
         settings.font_size = min(max(settings.font_size, 14), 72)
+        if settings.caption_language not in CAPTION_LANGUAGES:
+            settings.caption_language = "en"
         if settings.model not in ("best", "fast"):
             settings.model = "best"
         if len(settings.geometry) not in (0, 4):

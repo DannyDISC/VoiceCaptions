@@ -11,6 +11,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +24,8 @@ from .audio import AudioCapture, list_sources
 from .events import Caption, SoundEvent
 from .settings import Settings
 from .sounds import CATEGORIES, SoundDetector
-from .speech import LANGUAGES, MISSED, UNCLEAR, SpeechEngine, SpeechPipeline
+from .speech import LANGUAGES, MISSED, UNCLEAR, UNSURE, SpeechEngine, SpeechPipeline
+from .translation import Translator, public_translation
 from .ui import CaptionWindow
 from .vrchat import VRChatChatbox, is_listening
 from .xsoverlay import XSOverlayNotifier
@@ -69,6 +71,9 @@ class Controller:
         self._capture: AudioCapture | None = None
         self._engine: SpeechEngine | None = None
         self._pipeline: SpeechPipeline | None = None
+        self._translator: Translator | None = None
+        self._translation_id = 0
+        self._sharing_id = 0
         self._detector: SoundDetector | None = None
         self._chatbox: VRChatChatbox | None = None
         self._xsoverlay: XSOverlayNotifier | None = None
@@ -85,18 +90,34 @@ class Controller:
         self._run(self._start_sounds)
         self._run(self._start_speech)
         self._run(self._start_audio)
+        if self.settings.caption_language != "en":
+            self._run(self._start_translator)
 
     def apply(self, settings: Settings) -> None:
         """Use new settings, restarting only the parts that changed."""
         old, new = self.settings, copy.deepcopy(settings)
+        if (old.vrchat, old.vrchat_captions, old.vrchat_host, old.vrchat_port, old.xs_captions,
+            old.caption_language, old.source) != (new.vrchat, new.vrchat_captions, new.vrchat_host, new.vrchat_port,
+                                       new.xs_captions, new.caption_language, new.source):
+            self._sharing_id += 1  # a delayed translation must not outlive permission to share
         self.settings = new
+        if (old.caption_language != new.caption_language
+                or (new.caption_language != "en" and new.safe_graphics != old.safe_graphics)):
+            self._translation_id += 1
+            self._run(self._start_translator)
         if (new.vrchat_captions, new.vrchat_sounds) != (old.vrchat_captions, old.vrchat_sounds):
             self._warn_at = 0.0
+        changed_input = old.caption_language != new.caption_language or old.source != new.source
+        if self._xsoverlay and old.xs_captions and (not new.xs_captions or changed_input):
+            self._xsoverlay.forget_captions()
         if (new.vrchat, new.vrchat_host, new.vrchat_port) != (
             old.vrchat, old.vrchat_host, old.vrchat_port
         ):
+            if self._chatbox:
+                self._chatbox.forget_captions()
             self._run(self._start_chatbox)
-        elif (old.vrchat_captions and not new.vrchat_captions) or (old.vrchat_sounds and not new.vrchat_sounds):
+        elif ((old.vrchat_captions and not new.vrchat_captions) or (old.vrchat_sounds and not new.vrchat_sounds)
+              or (old.vrchat_captions and changed_input)):
             chatbox = self._chatbox
             if chatbox is not None:
                 chatbox.forget_captions()  # off means off: also for the words that still wait
@@ -115,6 +136,10 @@ class Controller:
 
     def stop(self) -> None:
         self._closing = True
+        if self._chatbox:
+            self._chatbox.forget_captions()
+        if self._xsoverlay:
+            self._xsoverlay.forget_captions()
         self._jobs.submit(self._stop_all)
         self._jobs.shutdown(wait=True)
 
@@ -139,7 +164,7 @@ class Controller:
         self._jobs.submit(guarded)
 
     def _stop_all(self) -> None:
-        for name in ("_capture", "_pipeline", "_engine", "_detector", "_chatbox", "_xsoverlay"):
+        for name in ("_capture", "_pipeline", "_engine", "_translator", "_detector", "_chatbox", "_xsoverlay"):
             self._stop_part(name)
 
     def _stop_part(self, name: str) -> None:
@@ -194,6 +219,29 @@ class Controller:
             self._pipeline.language = self.settings.language
             self._pipeline.live = self.settings.live
 
+    def repair_translation(self) -> None:
+        if self.settings.caption_language != "en":
+            self._translation_id += 1
+            self._run(lambda: self._start_translator(download=True))
+
+    def _start_translator(self, download: bool = False) -> None:
+        self._stop_part("_translator")
+        settings, number = self.settings, self._translation_id
+
+        def status(state: str, message: str) -> None:
+            if not self._closing and number == self._translation_id:
+                self.bridge.status.emit("translation", state, message)
+
+        if settings.caption_language == "en":
+            status("off", "")
+            return
+        try:
+            self._translator = Translator(self.root, settings.caption_language, status, settings.safe_graphics)
+            self._translator.start(download)
+        except Exception:
+            self._translator = None
+            status("error", "Translation could not start. English captions are on.")
+
     def _start_audio(self) -> None:
         self._stop_part("_capture")
         self._capture = AudioCapture(
@@ -234,14 +282,49 @@ class Controller:
     # Results out (worker threads)
 
     def _on_caption(self, caption: Caption) -> None:
+        settings, translator = self.settings, self._translator
+        if not caption.final or settings.caption_language == "en":
+            self._deliver(caption)
+            return
+        text = caption.text.replace(MISSED, "").replace(UNCLEAR, "").strip().removesuffix(UNSURE)
+        if not text or translator is None or translator.language != settings.caption_language:
+            self._deliver(caption, share_vr=False)
+            return
+
+        started = time.monotonic()
+        sharing = self._sharing_id
+        version = self._translation_id
+        # Make a final English line available immediately while we wait, without sending it twice.
+        if settings.live:
+            self.bridge.caption.emit(replace(caption, final=False))
+
+        def done(result: str | None) -> None:
+            if self._closing:
+                return
+            if version != self._translation_id or translator is not self._translator:
+                result = None
+            final = caption.text.replace(text, result, 1) if result else caption.text
+            # Keep the extra original sentence for the local reader. In public retain only
+            # the literal strong words next to their translation, never the entire English copy.
+            public = public_translation(text, result) if result else None
+            self._deliver(replace(caption, text=final, delay=caption.delay + time.monotonic() - started),
+                          share_vr=bool(result), sharing=sharing,
+                          public=caption.text.replace(text, public, 1) if public else None)
+
+        if not translator.submit(text, done):
+            done(None)
+
+    def _deliver(self, caption: Caption, *, share_vr: bool = True, sharing: int | None = None,
+                 public: str | None = None) -> None:
         self.bridge.caption.emit(caption)
-        # Notes such as "(speech not clear)" are for the person at this window only.
+        # The two private status notes stay out of both outputs.
         text = caption.text.replace(MISSED, "").replace(UNCLEAR, "").strip()
-        if not caption.final or not text:
+        if self._closing or not caption.final or not text or (sharing is not None and sharing != self._sharing_id):
             return
         chatbox, xsoverlay, s = self._chatbox, self._xsoverlay, self.settings
-        if chatbox is not None and s.vrchat_captions:
-            chatbox.caption(text)
+        if share_vr and chatbox is not None and s.vrchat and s.vrchat_captions:
+            message = public.replace(MISSED, "").replace(UNCLEAR, "").strip() if public else text
+            chatbox.caption(message)
             self._check_vrchat()
         if xsoverlay is not None and s.xs_captions:
             xsoverlay.caption(caption.language or "Someone", text)
@@ -324,7 +407,7 @@ def is_only_copy(root: Path) -> bool:
 
 
 def main(root: Path) -> int:
-    app = QApplication([])
+    app = QApplication.instance() or QApplication([])
     app.setApplicationName("Voice Captions")
 
     if not is_only_copy(root):
@@ -361,6 +444,7 @@ def main(root: Path) -> int:
         save(new)
 
     window.settings_changed.connect(changed)
+    window.repair_requested.connect(controller.repair_translation)
     window.say.connect(controller.say)
     window.typing.connect(controller.typing)
     window.paused.connect(controller.set_paused)

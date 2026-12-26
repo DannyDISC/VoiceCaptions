@@ -19,7 +19,7 @@ class Source:
 
 @dataclass(frozen=True)
 class Caption:
-    """One spoken sentence in English.
+    """One spoken sentence. The language tag always describes the voice.
 
     While someone is still talking, the same id is sent again and again with
     final=False and a better text. The last one has final=True. If it turned out

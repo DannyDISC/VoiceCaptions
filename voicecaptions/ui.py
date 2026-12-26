@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
 
 from . import __version__
 from .events import Caption, SoundEvent, Source
-from .settings import Settings
+from .settings import CAPTION_LANGUAGES, Settings
 
 log = logging.getLogger("voicecaptions.ui")
 
@@ -687,7 +687,7 @@ class CaptionView(QAbstractScrollArea):
         parts = [
             (ICONS["message"], _icon_font(52), ACCENT, 18.0),
             ("Captions will show up here", _font(min(self.font_px, 32) * 1.05, QFont.Weight.Bold), TEXT, 10.0),
-            ("Play a video or join a VRChat world. When someone talks, you see their words in English.",
+            ("Play a video or join a VRChat world. Choose your caption language in Settings.",
              _font(min(self.font_px, 28) * 0.8, QFont.Weight.Normal), DIM, 10.0),
             ("The green bars at the top move when sound comes in. (?) after a caption means: this may be wrong.",
              _font(min(self.font_px, 28) * 0.8, QFont.Weight.Normal), DIM, 0.0),
@@ -1265,11 +1265,13 @@ class Page(QWidget):
 class LanguagePage(Page):
     picked = Signal(str)
 
-    def __init__(self, languages: dict[str, str]) -> None:
-        super().__init__("Spoken language")
-        names = sorted(((name, code) for code, name in languages.items() if code != "auto"),
+    def __init__(self, languages: dict[str, str], *, captions: bool = False) -> None:
+        super().__init__("Caption language" if captions else "Spoken language")
+        self._default = "en" if captions else "auto"
+        names = sorted(((name, code) for code, name in languages.items() if code not in ("auto", self._default)),
                        key=lambda pair: pair[0].casefold())
-        self.rows = {"auto": Row("choice", "Auto", "Finds the language by itself")}
+        first = ("English", "No extra files needed") if captions else ("Auto", "Finds the language by itself")
+        self.rows = {self._default: Row("choice", *first)}
         self.rows |= {code: Row("choice", name[:1].upper() + name[1:]) for name, code in names}
         for code, row in self.rows.items():
             row.clicked.connect(lambda _=False, code=code: self.picked.emit(code))
@@ -1277,9 +1279,16 @@ class LanguagePage(Page):
         self.search.setPlaceholderText("Find a language")
         self.search.setAccessibleName("Find a language")
         self.search.textChanged.connect(self._filter)
-        self.column.addWidget(self.search)
-        self.column.addWidget(self.rows["auto"])
-        self._grid = RowGrid([row for code, row in self.rows.items() if code != "auto"], 210)
+        if captions:
+            # Keep search in reach even when the selected language is far down the list.
+            search_bar = QHBoxLayout()
+            search_bar.setContentsMargins(14, 12, 22, 8)
+            search_bar.addWidget(self.search)
+            self.layout().insertLayout(1, search_bar)
+        else:
+            self.column.addWidget(self.search)
+        self.column.addWidget(self.rows[self._default])
+        self._grid = RowGrid([row for code, row in self.rows.items() if code != self._default], 210)
         self.column.addWidget(self._grid)
         self._none = _label("No language with that name.", "note")
         self._none.hide()
@@ -1288,14 +1297,15 @@ class LanguagePage(Page):
 
     def open(self, current: str) -> None:
         self.search.clear()
-        for code, row in self.rows.items():
-            row.setChecked(code == current)
-        QTimer.singleShot(0, lambda: self.area.ensureWidgetVisible(self.rows.get(current, self.rows["auto"]), 0, 80))
+        selected = self.rows.get(current, self.rows[self._default])
+        for row in self.rows.values():
+            row.setChecked(row is selected)
+        QTimer.singleShot(0, lambda: self.area.ensureWidgetVisible(selected, 0, 80))
 
     def _filter(self, text: str) -> None:
         wanted = text.strip().casefold()
         found = [row for row in self.rows.values() if wanted in row.title.casefold()]
-        self.rows["auto"].setVisible(self.rows["auto"] in found)
+        self.rows[self._default].setVisible(self.rows[self._default] in found)
         self._grid.show_only(found)
         self._none.setVisible(not found)
 
@@ -1453,6 +1463,7 @@ class SettingsPage(Page):
     changed = Signal(str, object)  # name of the setting, new value
     open_sources = Signal()
     open_languages = Signal()
+    open_caption_languages = Signal()
 
     PUBLIC = "Everyone near you can read this."
     GROUP_TITLES = {"funny": "Funny", "people": "People", "alert": "Important", "other": "Other"}
@@ -1470,7 +1481,19 @@ class SettingsPage(Page):
         self.language.clicked.connect(self.open_languages)
         box.addWidget(self.source)
         box.addWidget(self.language)
-        self._switch(box, "live", "Show words while people talk", "Dim words can still change. White words are done. (?) means: this may be wrong.")
+
+        box = self.card("Captions")
+        self.caption_language = Row("link", "Caption language")
+        self.caption_language.clicked.connect(self.open_caption_languages)
+        box.addWidget(self.caption_language)
+        self.translation = _label("", "note", wrap=True)
+        self.translation.setContentsMargins(16, 0, 16, 8)
+        self.translation.hide()
+        box.addWidget(self.translation)
+        self.repair = _button("Download and repair", primary=True)
+        self.repair.hide()
+        box.addWidget(self.repair)
+        self._switch(box, "live", "Show words while people talk")
 
         box = self.card("AI size")
         self.models = {"best": Row("choice", "Best", "The most correct words. Uses 4 GB of graphics memory."),
@@ -1491,11 +1514,11 @@ class SettingsPage(Page):
         self.text_size.changed.connect(lambda size: self.changed.emit("font_size", size))
         box.addWidget(self.text_size)
         self._switch(box, "on_top", "Always on top", "Keep this window in front of other windows")
-        self._switch(box, "show_language", "Show the language", "For example: German")
+        self._switch(box, "show_language", "Show the spoken language", "For example, German")
 
         box = self.card("VRChat chatbox", "In VRChat, turn on OSC first: Action Menu, Options, OSC, Enabled.")
         self._switch(box, "vrchat", "Type replies to VRChat", "Shows the reply box under the captions")
-        self._switch(box, "vrchat_captions", "Also send translated words", self.PUBLIC, warning=True)
+        self._switch(box, "vrchat_captions", "Also send finished captions", self.PUBLIC, warning=True)
         self._switch(box, "vrchat_sounds", "Also send sound labels", self.PUBLIC, warning=True)
 
         box = self.card("Sound labels")
@@ -1519,7 +1542,7 @@ class SettingsPage(Page):
         box.addWidget(self.xsoverlay)
         self.set_xsoverlay("waiting", "")
         self._switch(box, "xs_sounds", "Pop up for sounds", "A small message in VR")
-        self._switch(box, "xs_captions", "Pop up for translated words", "Useful when this window is not pinned in VR")
+        self._switch(box, "xs_captions", "Pop up for finished captions", "Useful when this window is not pinned in VR")
 
         box = self.card("About", "This is a dev version, tested on very few PCs. If something is wrong, send this text "
                                  "with your report. It has no names and no captions.")
@@ -1578,11 +1601,18 @@ class SettingsPage(Page):
 
     def refresh(self) -> None:
         """Switches that do nothing at the moment are dimmed."""
+        language = CAPTION_LANGUAGES[self._settings.caption_language]
+        self.caption_language.set_note(language)
+        live = "Dim words can still change." if self._settings.caption_language == "en" else "Dim words stay in English."
+        self.switches["live"].set_note(live + " White words are done. (?) means the words may be wrong.")
         for name in ("vrchat_captions", "vrchat_sounds"):
             self.switches[name].setEnabled(self._settings.vrchat)
-        self.switches["vrchat_captions"].set_note(self.PUBLIC if self._settings.source == "app:VRChat.exe" else (
-            self.PUBLIC + " Also words from Discord calls and videos! "
-            "To stop that, choose VRChat at the top: What to listen to."))
+        warning = self.PUBLIC
+        if self._settings.caption_language != "en":
+            warning += f" Sends {language}. If translation fails, English stays out of the chatbox."
+        if self._settings.source != "app:VRChat.exe":
+            warning += " Also words from Discord calls and videos! To stop that, choose VRChat under What to listen to."
+        self.switches["vrchat_captions"].set_note(warning)
         for row in self.categories.values():
             row.setEnabled(self._settings.sounds)
 
@@ -1595,6 +1625,7 @@ class SettingsPage(Page):
 
 class CaptionWindow(QWidget):
     settings_changed = Signal(object)
+    repair_requested = Signal()
     say = Signal(str)
     typing = Signal(bool)
     paused = Signal(bool)
@@ -1626,6 +1657,10 @@ class CaptionWindow(QWidget):
 
         self.status = StatusBar()
         self.banner = Banner()
+        self.translation_notice = _label("", "", wrap=True)
+        self.translation_notice.setStyleSheet(f"font-size: 17px; font-weight: 600; color: {WARN}; background: {WARN_BACK};")
+        self.translation_notice.setContentsMargins(16, 6, 16, 6)
+        self.translation_notice.hide()
         self.view = CaptionView()
         self.reply = ReplyBar()
         main = QWidget()
@@ -1635,14 +1670,16 @@ class CaptionWindow(QWidget):
         box.setSpacing(0)
         box.addWidget(self.status)
         box.addWidget(self.banner)
+        box.addWidget(self.translation_notice)
         box.addWidget(self.view, 1)
         box.addWidget(self.reply)
 
         self.settings_page = SettingsPage(settings, categories)
         self.source_page = SourcePage(list_sources)
         self.language_page = LanguagePage(languages)
+        self.caption_language_page = LanguagePage(CAPTION_LANGUAGES, captions=True)
         self.pages = QStackedWidget(self)
-        for page in (main, self.settings_page, self.source_page, self.language_page):
+        for page in (main, self.settings_page, self.source_page, self.language_page, self.caption_language_page):
             self.pages.addWidget(page)
         self._main = main
         outer = QVBoxLayout(self)
@@ -1659,13 +1696,17 @@ class CaptionWindow(QWidget):
         self.settings_page.changed.connect(self._change)
         self.settings_page.open_sources.connect(self._open_sources)
         self.settings_page.open_languages.connect(self._open_languages)
+        self.settings_page.open_caption_languages.connect(self._open_caption_languages)
+        self.settings_page.repair.clicked.connect(self._request_repair)
         self.source_page.picked.connect(lambda source: self._picked("source", source))
         self.language_page.picked.connect(lambda code: self._picked("language", code))
-        for page in (self.source_page, self.language_page):
+        self.caption_language_page.picked.connect(lambda code: self._picked("caption_language", code))
+        for page in (self.source_page, self.language_page, self.caption_language_page):
             page.back.connect(lambda: self.pages.setCurrentWidget(self.settings_page))
 
         self._restore_geometry()
         self._apply()
+        self._show_translation("checking", "")
         self.reply.edit.setFocus()
 
     # ---- called by the program, always on the Qt thread
@@ -1680,6 +1721,9 @@ class CaptionWindow(QWidget):
             self.view.show_sound(sound, sound.key in self._alerts)
 
     def set_status(self, part: str, state: str, message: str) -> None:
+        if part == "translation":
+            self._show_translation(state, message)
+            return
         if part == "xsoverlay":
             self.settings_page.set_xsoverlay(state, message)
             return
@@ -1704,6 +1748,44 @@ class CaptionWindow(QWidget):
             self._show_status()
 
     # ---- status
+
+    def _show_translation(self, state: str, message: str) -> None:
+        """Keep file details in Settings and the English fallback visible alongside any audio problem."""
+        language = CAPTION_LANGUAGES[self.settings.caption_language]
+        notice = ""
+        if self.settings.caption_language == "en" or state == "off":
+            state, message = "off", ""
+        elif state == "ready":
+            message = message or f"{language} captions are ready."
+        else:
+            short = {
+                "checking": f"Checking files for {language}.",
+                "waiting": f"Starting {language} captions.",
+                "downloading": f"Downloading files for {language}.",
+                "missing": f"{language} needs files. Open Settings.",
+                "error": f"{language} is unavailable. Open Settings.",
+            }.get(state, "Waiting for translation.")
+            notice = f"{short} Showing English for now."
+            message = message or short
+            if "English" not in message:
+                message += " Showing English for now."
+        self.translation_notice.setText(notice)
+        self.translation_notice.setVisible(bool(notice))
+        self.settings_page.translation.setText(message)
+        self.settings_page.translation.setVisible(bool(message))
+        self.settings_page.repair.setVisible(state in ("missing", "error"))
+        if self.settings_page.repair.isVisible():
+            QTimer.singleShot(0, self._show_translation_options)
+
+    def _show_translation_options(self) -> None:
+        page = self.settings_page
+        if page.isVisible() and not self.translation_notice.isHidden():
+            target = page.repair if page.repair.isVisible() else page.translation
+            page.area.ensureWidgetVisible(target, 0, 20)
+
+    def _request_repair(self) -> None:
+        self._show_translation("checking", "")
+        self.repair_requested.emit()
 
     def _show_status(self) -> None:
         """Say the most important thing: a problem, then paused, then waiting, then talking."""
@@ -1760,6 +1842,8 @@ class CaptionWindow(QWidget):
     def open_settings(self) -> None:
         self._show_links()
         self.pages.setCurrentWidget(self.settings_page)
+        if not self.translation_notice.isHidden():
+            QTimer.singleShot(0, self._show_translation_options)
 
     def _open_sources(self) -> None:
         self.source_page.open(self.settings.source)
@@ -1769,6 +1853,10 @@ class CaptionWindow(QWidget):
         self.language_page.open(self.settings.language)
         self.pages.setCurrentWidget(self.language_page)
 
+    def _open_caption_languages(self) -> None:
+        self.pages.setCurrentWidget(self.caption_language_page)
+        self.caption_language_page.open(self.settings.caption_language)
+
     def _picked(self, name: str, value: str) -> None:
         self.pages.setCurrentWidget(self.settings_page)
         if value != getattr(self.settings, name):
@@ -1776,6 +1864,8 @@ class CaptionWindow(QWidget):
 
     def _change(self, name: str, value: object) -> None:
         setattr(self.settings, name, value)
+        if name == "caption_language":
+            self._show_translation("checking", "")
         self._apply()
         self.settings_page.refresh()
         self.settings_changed.emit(self.settings)

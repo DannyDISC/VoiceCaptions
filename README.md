@@ -1,10 +1,10 @@
 # Voice Captions
 
-Live English captions for any voice on your PC, plus labels for sounds such as burps, farts and laughs.
+Live captions for any voice on your PC, plus labels for sounds such as burps, farts and laughs.
 It works with VRChat, Discord, YouTube, games and other programs. Everything runs on your own PC.
-No voice is sent to the internet. Text only leaves your PC when you send it to VRChat.
+Voice and translation stay on your PC. Sharing captions with VRChat and XSOverlay is optional.
 
-> **This is a dev version (1.1.0-dev), not a finished program.** It was tested on only one PC:
+> **This is a dev version (1.2.0-dev), not a finished program.** It was tested on only one PC:
 > AMD Radeon RX 7900 XT, AMD Ryzen 7 7800X3D, Windows 11. NVIDIA and Intel should work, but **nobody has tested them yet**.
 > If you try it, please [tell us how it went](#help-to-test).
 
@@ -33,6 +33,29 @@ To have it in another place too, make a shortcut to it.
 
 If the bars do not move, no sound is coming in. Check that your PC is not muted, or choose another
 sound in **Settings > What to listen to**.
+
+## Choose a caption language
+
+Open **Settings > Caption language**. Choose **Korean**, **French** or another language.
+Leave **Spoken language** on **Auto** if people speak different languages.
+
+English is the default. It works without the extra translator.
+For another language, the app checks its files. If anything is missing, look in Settings.
+**Download and repair** shows progress and gets only the files listed above the button.
+The first download is about 1.38 GB. It can continue after an interruption.
+Keep the small engine ZIP so the app can repair missing translator files offline.
+
+Dim words can appear in English while someone is speaking. The finished line changes to your language.
+If translation fails, the English words stay visible. XSOverlay can show those words if you enable captions.
+The VRChat chatbox gets finished translations only when you enable sharing.
+If you chose another language and translation fails, the English fallback stays out of VRChat.
+For common swear words, the app also shows the original English line in brackets if the translator softened it.
+The chatbox gets the translation and the original swear words. The model can still miss some expressions.
+
+Translation is experimental. It uses the English caption even when a person already speaks your chosen language.
+A name, a number or slang can come out wrong. A language being listed does not mean it has been tested.
+In a short text test, the translator alone used about 1.7 GB of extra graphics memory on a Radeon RX 7900 XT.
+Switch back to English to stop it.
 
 ## Use it in VRChat
 
@@ -89,7 +112,7 @@ Swear words are not hidden.
 
 | Problem | Try this |
 |---|---|
-| "Some files are missing or damaged" | Double click **Download Files.bat**. It gets only what is needed. |
+| Missing speech or translation files | Choose **Download and repair** if offered. The app checks the files and tries again. |
 | "Voice Captions is already open" | Look for it in the taskbar. |
 | "No graphics card for the speech AI was found" | Install the newest driver for your graphics card and restart the PC. The card must support Vulkan. |
 | "This PC's processor cannot run the speech AI" | The speech AI needs AMD Ryzen, or Intel Core from 2013 or newer (AVX2). |
@@ -117,7 +140,7 @@ The code of Voice Captions is free for everyone: use it, change it and share it,
 The other parts have their own licences. All of them, with their sources, are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 This is an independent project. It is not made by, connected to or approved by VRChat, XSOverlay, Valve, Discord, OpenAI,
-Google, Microsoft, NVIDIA, AMD or Intel. The code was written with the help of an AI (Claude).
+Google, Microsoft, Tencent, NVIDIA, AMD or Intel. The code was written with the help of AI (Claude and ChatGPT).
 
 ## What it is made of
 
@@ -125,6 +148,8 @@ Google, Microsoft, NVIDIA, AMD or Intel. The code was written with the help of a
 |---|---|---|
 | Whisper large-v3 and medium (speech AI) | OpenAI, files from the whisper.cpp project | MIT |
 | whisper.cpp, between 1.8.3 and 1.8.4 (runs the AI on the graphics card) | ggml-org, built by the Lemonade project | MIT |
+| Optional Hy-MT3-1.8B Q4_K_M (caption translation) | Tencent | Apache 2.0 |
+| Optional llama.cpp b13368 (runs the translator) | ggml-org | MIT and third-party notices |
 | ONNX Runtime (runs the two small AIs; its usage reports to Microsoft are turned off) | Microsoft | MIT |
 | YAMNet (sound labels) | Google, converted by audiomagic | Apache 2.0 |
 | Silero VAD (hears when someone talks) | Silero | MIT |
@@ -138,12 +163,10 @@ You do not need to install Python.
 1. Open **Releases** and download **VoiceCaptions.zip**. You do not need a GitHub account.
    Do not use "Source code": that is only the code.
 2. Right click the zip, choose **Extract All**, and open the folder **VoiceCaptions**.
-3. Double click **Download Files.bat**. It gets the two big AI files (3.6 GB). They are too big for GitHub.
-   This can take an hour. Wait until the window says **Finished. Everything is ready.**
-   Do not open it two times. If it stops, open it again: it continues.
-4. Double click **Voice Captions.exe**.
+3. Open **Voice Captions.exe** and choose **Download and repair** to get the two speech models (about 3.6 GB).
+   Wait for the app to finish. If the download stops, try again to continue it.
 
-In steps 3 and 4, Windows may show a warning, because these files have no paid signature.
+In step 3, Windows may show a warning, because these files have no paid signature.
 Choose **More info > Run anyway**, or **Run**. If Windows says **Smart App Control** blocked it,
 there is no such button. The program cannot run on that PC while Smart App Control is on.
 

@@ -15,16 +15,20 @@ import importlib.util
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 LIBS = ROOT / "libs"
 MODELS = ROOT / "models"
 ENGINE = ROOT / "engine"
+ENGINE_ZIP = "whisper-bin-x64-vulkan.zip"
+ENGINE_ZIP_SHA256 = "e31ca33a055162f49f1460edfb0c2134025816b6fb44a3a77854242df28e55f9"
 
 HF_WHISPER = (
     "https://huggingface.co/ggerganov/whisper.cpp/resolve/"
@@ -35,21 +39,22 @@ HF_YAMNET = (
     "f25b741c2f0bdc6d7e6db24b5fddda23347dbafd/"
 )
 
-# (target, url, size in bytes, sha256 or "git:<blob sha1>" or None)
+File = tuple[Path, str, int, str]  # target, URL, bytes, SHA-256
+Progress = Callable[[str, int], None]  # status, percent (-1 while checking)
 FILES = [
     (
-        ENGINE / "whisper-bin-x64-vulkan.zip",
+        ENGINE / ENGINE_ZIP,
         "https://github.com/lemonade-sdk/whisper.cpp-builds/releases/download/"
         "v1.8.4/whisper-bin-x64-vulkan.zip",
-        None,
-        "e31ca33a055162f49f1460edfb0c2134025816b6fb44a3a77854242df28e55f9",
+        20933381,
+        ENGINE_ZIP_SHA256,
     ),
     (
         MODELS / "silero_vad.onnx",
         "https://raw.githubusercontent.com/snakers4/silero-vad/v6.3/"
         "src/silero_vad/data/silero_vad.onnx",
         2204103,
-        "git:f3aa68d990e039c19832edc9c04f79e473bf71b3",
+        "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
     ),
     (
         MODELS / "yamnet.onnx",
@@ -57,7 +62,12 @@ FILES = [
         16093355,
         "d3835ffbbd4a1bb3e777f0ca217b5007907f5171dd5d17c4236b95b2af8f908e",
     ),
-    (MODELS / "yamnet_class_map.csv", HF_YAMNET + "yamnet_class_map.csv", 14096, None),
+    (
+        MODELS / "yamnet_class_map.csv",
+        HF_YAMNET + "yamnet_class_map.csv",
+        14096,
+        "cdf24d193e196d9e95912a2667051ae203e92a2ba09449218ccb40ef787c6df2",
+    ),
     (
         MODELS / "ggml-medium-q5_0.bin",
         HF_WHISPER + "ggml-medium-q5_0.bin",
@@ -71,6 +81,15 @@ FILES = [
         "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
     ),
 ]
+
+LICENCES = {
+    ENGINE_ZIP: "Whisper.cpp by Lemonade on GitHub · MIT. The ZIP also includes SDL2 (zlib).",
+    "silero_vad.onnx": "Silero on GitHub · MIT",
+    "yamnet.onnx": "Google YAMNet by audiomagic on Hugging Face · Apache 2.0",
+    "yamnet_class_map.csv": "Google AudioSet by audiomagic on Hugging Face · CC BY-SA 4.0",
+    "ggml-medium-q5_0.bin": "OpenAI Whisper by ggerganov on Hugging Face · MIT",
+    "ggml-large-v3.bin": "OpenAI Whisper by ggerganov on Hugging Face · MIT",
+}
 
 # The only parts of the engine zip that the program uses. The release has them already.
 ENGINE_FILES = {
@@ -89,7 +108,13 @@ ENGINE_FILES = {
 }
 
 # The engine crashes with an old Visual C++ runtime, and some PCs have none. PySide6 brings a new one.
-RUNTIME_FILES = ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "vcomp140.dll")
+# These are the copies supplied with PySide6-Essentials 6.12.1 for Windows x64.
+RUNTIME_FILES = {
+    "msvcp140.dll": "2869f84e6de14c91502fddde24b2e5922bffa7fc5bcf15148f062bd689c5bc78",
+    "vcruntime140.dll": "656637d48fd0a54d07dbde30db0a0c95fd78b6f5f14f152608e98fc437d5b4bf",
+    "vcruntime140_1.dll": "8340fe33fa8de1a3173676bdaec686746affb8e6082d3b7201b2dc7492c0d552",
+    "vcomp140.dll": "115e5918b58f11509f6231cd698bfe1da1bafc3807497fa7d1a1e416574572f0",
+}
 
 PACKAGES = [
     "PySide6-Essentials==6.12.1",
@@ -104,16 +129,11 @@ PACKAGES = [
 def digest_matches(path: Path, expected: str | None) -> bool:
     if expected is None:
         return True
-    if expected.startswith("git:"):
-        h = hashlib.sha1(f"blob {path.stat().st_size}\0".encode())
-        wanted = expected[4:]
-    else:
-        h = hashlib.sha256()
-        wanted = expected
+    h = hashlib.sha256()
     with path.open("rb") as f:
         while chunk := f.read(4 * 1024 * 1024):
             h.update(chunk)
-    return h.hexdigest() == wanted
+    return h.hexdigest() == expected
 
 
 def is_good(path: Path, size: int | None, expected: str | None) -> bool:
@@ -124,51 +144,91 @@ def is_good(path: Path, size: int | None, expected: str | None) -> bool:
     return digest_matches(path, expected)
 
 
-def download(url: str, target: Path, size: int | None, expected: str | None) -> None:
+def repair_files(bad: list[str]) -> list[File]:
+    """Only show downloads that can fix the missing files. Never install Python packages here."""
+    needed = set(bad)
+    if needed.intersection(ENGINE_FILES):
+        needed.difference_update(ENGINE_FILES)
+        needed.add(ENGINE_ZIP)
+    files = [item for item in FILES if item[0].name in needed]
+    return files if len(files) == len(needed) else []
+
+
+def repair_details(files: list[File]) -> str:
+    return "\n\n".join(f"{path.name}   ·   {size:,} bytes\n{LICENCES[path.name]}\n{url}"
+                       for path, url, size, _ in files)
+
+
+def download(url: str, target: Path, size: int, expected: str, *, progress: Progress | None = None) -> None:
+    """The window handles retries itself. The batch file still retries automatically."""
+    def report(text: str, percent: int = -1) -> None:
+        if progress is None:
+            print(f"  {text}", flush=True)
+        else:
+            progress(text, percent)
+
+    report(f"Checking {target.name}...")
     if is_good(target, size, expected):
-        print(f"  OK, already here: {target.name}", flush=True)
+        report(f"Already here - {target.name}", 100)
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_name(target.name + ".part")
     for attempt in range(1, 7):
         have = part.stat().st_size if part.exists() else 0
-        if size is not None and have > size:
+        if have > size:
             part.unlink()
             have = 0
         try:
-            if size is None or have < size:
+            if have < size:
+                report(f"Connecting for {target.name}...")
                 headers = {"User-Agent": "VoiceCaptions-setup/1.0"}
                 if have:
                     headers["Range"] = f"bytes={have}-"
                 request = urllib.request.Request(url, headers=headers)
-                with urllib.request.urlopen(request, timeout=60) as reply:
+                with urllib.request.urlopen(request, timeout=20 if progress else 60) as reply:
                     resumed = have > 0 and reply.status == 206
+                    if reply.status == 206 and reply.headers.get("Content-Range") != f"bytes {have}-{size-1}/{size}":
+                        part.unlink(missing_ok=True)
+                        raise OSError("Invalid download range")
                     done = have if resumed else 0
-                    last = time.monotonic()
+                    last = 0.0
                     with part.open("ab" if resumed else "wb") as out:
                         while chunk := reply.read(1024 * 1024):
-                            out.write(chunk)
                             done += len(chunk)
-                            if time.monotonic() - last > 5:
+                            if done > size:
+                                out.truncate(0)
+                                raise OSError("Download larger than expected")
+                            out.write(chunk)
+                            if done == size or time.monotonic() - last > (0.2 if progress else 5):
                                 last = time.monotonic()
-                                total = f" of {size / 1e6:.0f}" if size else ""
-                                print(
-                                    f"  {target.name}: {done / 1e6:.0f}{total} MB",
-                                    flush=True,
-                                )
+                                report(f"{target.name}   {done:,} of {size:,} bytes", done * 100 // size)
+            report(f"Checking {target.name}...")
             if is_good(part, size, expected):
+                report(f"Installing {target.name}...")
                 os.replace(part, target)
-                print(f"  Downloaded and checked: {target.name}", flush=True)
+                report(f"Downloaded and checked - {target.name}", 100)
                 return
-            if size is None or part.stat().st_size >= size:
-                print(f"  {target.name} did not match its fingerprint.", flush=True)
+            if part.stat().st_size >= size:
                 part.unlink(missing_ok=True)
+                report(f"{target.name} did not match its fingerprint.")
+            if progress:
+                raise OSError("Download incomplete or damaged")
         except (urllib.error.URLError, OSError) as error:
-            print(f"  {target.name}: {error} (try {attempt} of 6)", flush=True)
             if isinstance(error, urllib.error.HTTPError) and error.code == 416:
                 part.unlink(missing_ok=True)
+            if progress:
+                raise
+            report(f"{target.name} could not be saved (try {attempt} of 6)")
         time.sleep(min(2**attempt, 30))
     raise SystemExit(f"Could not download {target.name}. Check the internet and run again.")
+
+
+def runtime_sources_good() -> bool:
+    """The local repair copies must match the Windows x64 PySide6 release."""
+    try:
+        return all(is_good(LIBS / "PySide6" / name, None, digest) for name, digest in RUNTIME_FILES.items())
+    except OSError:
+        return False
 
 
 def packages_work() -> bool:
@@ -176,6 +236,8 @@ def packages_work() -> bool:
 
     PySide6 comes before onnxruntime: it brings msvcp140.dll, which not every PC has.
     """
+    if not runtime_sources_good():
+        return False
     test = (
         "import sys; sys.path.insert(0, sys.argv[1]); "
         "import PySide6.QtWidgets, numpy, onnxruntime, pyaudiowpatch, websocket"
@@ -203,27 +265,78 @@ def install_packages() -> None:
     marker.write_text(wanted, encoding="utf-8")
 
 
-def bad_engine_files() -> list[str]:
+def bad_engine_files(*, verify_runtime: bool = False) -> list[str]:
     folder = ENGINE / "bin" / "Release"
-    return ([name for name, digest in ENGINE_FILES.items() if not is_good(folder / name, None, digest)]
-            + [name for name in RUNTIME_FILES if not (folder / name).is_file()])
+    bad = []
+    for name, digest in (ENGINE_FILES | RUNTIME_FILES).items():
+        try:
+            expected = digest if verify_runtime or name in ENGINE_FILES else None
+            if not is_good(folder / name, None, expected):
+                bad.append(name)
+        except OSError:
+            bad.append(name)
+    return bad
+
+
+def _install_verified(path: Path, data: bytes, digest: str) -> None:
+    """Leave the old file alone until the new copy is checked and complete."""
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(path.name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def repair_engine_locally() -> list[str]:
+    """At startup, only use known good files on this PC. Return any unresolved names."""
+    bad = bad_engine_files(verify_runtime=True)
+    if not bad:
+        return []
+    folder = ENGINE / "bin" / "Release"
+    for name in RUNTIME_FILES.keys() & set(bad):
+        try:
+            data = (LIBS / "PySide6" / name).read_bytes()
+            _install_verified(folder / name, data, RUNTIME_FILES[name])
+        except (OSError, ValueError):
+            pass  # Keep checking the other files even if one is locked or damaged.
+    broken = ENGINE_FILES.keys() & set(bad)
+    cached = ENGINE / ENGINE_ZIP
+    try:
+        if broken and is_good(cached, None, ENGINE_ZIP_SHA256):
+            with zipfile.ZipFile(cached) as archive:
+                for name in broken:
+                    try:
+                        data = archive.read(f"Release/{name}")
+                        _install_verified(folder / name, data, ENGINE_FILES[name])
+                    except (OSError, ValueError, KeyError):
+                        continue
+    except (OSError, zipfile.BadZipFile, RuntimeError, EOFError):
+        pass  # The normal startup message will name any files that still need attention.
+    return bad_engine_files(verify_runtime=True)
 
 
 def prepare_engine() -> None:
     folder = ENGINE / "bin" / "Release"
-    folder.mkdir(parents=True, exist_ok=True)
     try:
+        folder.mkdir(parents=True, exist_ok=True)
         bad = ENGINE_FILES.keys() & set(bad_engine_files())
         if bad:
-            with zipfile.ZipFile(ENGINE / "whisper-bin-x64-vulkan.zip") as archive:
+            with zipfile.ZipFile(ENGINE / ENGINE_ZIP) as archive:
                 for name in bad:
-                    (folder / name).write_bytes(archive.read(f"Release/{name}"))
+                    _install_verified(folder / name, archive.read(f"Release/{name}"), ENGINE_FILES[name])
         for name in RUNTIME_FILES:
             new = (LIBS / "PySide6" / name).read_bytes()
             if not (folder / name).is_file() or (folder / name).read_bytes() != new:
                 (folder / name).write_bytes(new)
     except PermissionError:   # Windows locks the files of a program that runs
         raise SystemExit('Close Voice Captions first. Then open "Download Files.bat" again.')
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile, RuntimeError, EOFError):
+        raise SystemExit('Could not prepare the speech engine. Check the files and try "Download Files.bat" again.')
     print("  The speech engine is ready", flush=True)
 
 
@@ -246,6 +359,8 @@ def main() -> None:
         raise SystemExit("Voice Captions needs Python 3.12 (you are on %d.%d)." % sys.version_info[:2])
     print("1/3 Python parts", flush=True)
     install_packages()
+    if not runtime_sources_good():
+        raise SystemExit('The files in "libs/PySide6" are damaged. Unzip VoiceCaptions.zip again.')
     print("2/3 Speech engine and AI files (about 3.7 GB)", flush=True)
     files = [file for file in FILES if file[0].suffix != ".zip" or ENGINE_FILES.keys() & set(bad_engine_files())]
     if not all(target.is_file() for target, *_ in files):

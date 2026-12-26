@@ -132,6 +132,12 @@ class XSOverlayNotifier:
                 self._words_lost = True
             self._wake.notify()
 
+    def forget_captions(self) -> None:
+        """Drop pending speech without losing sound notifications."""
+        with self._wake:
+            self._words.clear()
+            self._words_lost = False
+
     def _next(self, now: float) -> tuple[str, str, float] | None:
         """The next pop-up: all words that wait, with the sounds between them, or else one sound.
         Called with the lock held."""

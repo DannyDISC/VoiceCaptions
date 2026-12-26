@@ -1,0 +1,26 @@
+"""Caption destinations supported by Hy-MT3. These codes are never passed to Whisper."""
+
+CAPTION_LANGUAGES = {
+    "en": "English", "zh": "Chinese", "it": "Italian", "km": "Khmer", "de": "German",
+    "my": "Burmese", "fr": "French", "vi": "Vietnamese", "fa": "Persian", "pt": "Portuguese",
+    "ms": "Malay", "gu": "Gujarati", "es": "Spanish", "id": "Indonesian", "ur": "Urdu",
+    "ja": "Japanese", "tl": "Filipino", "te": "Telugu", "tr": "Turkish", "hi": "Hindi",
+    "mr": "Marathi", "ru": "Russian", "zh-TR": "Traditional Chinese", "he": "Hebrew",
+    "ar": "Arabic", "pl": "Polish", "bn": "Bengali", "ko": "Korean", "cs": "Czech",
+    "ta": "Tamil", "th": "Thai", "nl": "Dutch", "uk": "Ukrainian", "bo": "Tibetan",
+    "mn": "Traditional Mongolian", "yue": "Cantonese", "kk": "Arabic Kazakh", "ug": "Uyghur",
+    "el": "Greek", "cy": "Welsh", "si": "Sinhala", "ro": "Romanian", "ca": "Catalan",
+    "pa": "Punjabi", "hu": "Hungarian", "gl": "Galician", "sd": "Sindhi", "bg": "Bulgarian",
+    "eu": "Basque", "as": "Assamese", "sr": "Serbian", "af": "Afrikaans", "or": "Odia",
+    "hr": "Croatian", "lb": "Luxembourgish", "kn": "Kannada", "sk": "Slovak", "mt": "Maltese",
+    "ml": "Malayalam", "sl": "Slovenian", "eo": "Esperanto", "sa": "Sanskrit", "sq": "Albanian",
+    "yi": "Yiddish", "lo": "Lao", "mk": "Macedonian", "hy": "Armenian", "jv": "Javanese",
+    "be": "Belarusian", "ka": "Georgian", "su": "Sundanese", "lt": "Lithuanian",
+    "az": "Azerbaijani", "ceb": "Cebuano", "lv": "Latvian", "uz": "Uzbek", "war": "Waray",
+    "et": "Estonian", "ky": "Kyrgyz", "sw": "Swahili", "fi": "Finnish", "tk": "Turkmen",
+    "am": "Amharic", "sv": "Swedish", "tg": "Tajik", "so": "Somali", "da": "Danish",
+    "tt": "Tatar", "mg": "Malagasy", "nb": "Norwegian", "ba": "Bashkir", "ht": "Haitian Creole",
+    "nn": "Norwegian Nynorsk", "ku": "Kurdish", "kk-Cyrl": "Cyrillic Kazakh", "is": "Icelandic",
+    "ckb": "Central Kurdish", "mn-Cyrl": "Cyrillic Mongolian", "ga": "Irish", "ps": "Pashto",
+    "gd": "Scottish Gaelic", "ne": "Nepali",
+}
