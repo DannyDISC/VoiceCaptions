@@ -86,7 +86,8 @@ class ControllerTest(unittest.TestCase):
 
     def test_a_change_restarts_only_its_own_part(self) -> None:
         self.controller.start()
-        self.assertEqual(self.change(xs_sounds=False), [("xsoverlay", "stop")])
+        self.assertEqual(self.change(xs_sounds=False), [])   # it still says when captions stop
+        self.assertEqual(self.change(xs_trouble=False), [("xsoverlay", "stop")])
         self.assertEqual(self.change(xs_captions=True), [("xsoverlay", "new")])
         self.assertEqual(self.change(source="app:VRChat.exe"), [("audio", "stop"), ("audio", "new")])
         self.assertEqual(self.change(font_size=40, on_top=False), [])

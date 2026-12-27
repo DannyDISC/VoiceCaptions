@@ -308,7 +308,7 @@ class LaneTests(unittest.TestCase):
             self.assertFalse(self.t.submit(text, "ko", done))
         for code in ("", "auto", "--help", "xx"):
             self.assertFalse(self.t.submit("Hi!", code, done))
-        self.assertFalse(self.t.submit("Hi!", "ko", done, "live"))
+        self.assertFalse(self.t.submit("Hi!", "ko", done, "other"))
         self.t._ready = False
         self.assertFalse(self.t.submit("Hi!", "ko", done))
         done.assert_not_called()
@@ -329,6 +329,27 @@ class LaneTests(unittest.TestCase):
         self.assertEqual(waiting.call_count, 20)
         for done in checks:
             done.assert_called_once_with(None)
+
+    def test_live_words_wait_for_all_others_and_only_the_newest_stay(self):
+        old, new = mock.Mock(), mock.Mock()
+        self.assertTrue(self.t.submit("I am", "ko", old, "live"))
+        self.assertTrue(self.t.submit("I am here", "ko", new, "live"))
+        old.assert_called_once_with(None)
+        for kind in ("check", "caption", "reply"):
+            self.assertTrue(self.t.submit("Hello", "ko", mock.Mock(), kind))
+        self.assertEqual([(r.kind, r.text) for r in iter(self.t._next, None)],
+                         [("reply", "Hello"), ("caption", "Hello"), ("check", "Hello"), ("live", "I am here")])
+
+    def test_late_live_words_do_not_restart_the_translator(self):
+        process, done, self.t._translate = mock.Mock(), mock.Mock(), mock.Mock(side_effect=TimeoutError)
+        process.poll.return_value = None
+        for number in range(6):
+            self.t.submit(f"word {number}", "ko", done, "live")
+            process.poll.side_effect = [None, 1]
+            self.t._work(process)
+        self.assertEqual(done.call_args_list, [mock.call(None)] * 6)
+        self.assertGreater(self.t.live_seconds, 1.5)
+        self.assertEqual(self.t._translate.call_args.args[2:], ("caption", 2.0))   # as for a finished line, but shorter
 
     def test_the_first_language_of_every_line_goes_first(self):
         gone = []

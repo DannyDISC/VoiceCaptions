@@ -5,7 +5,7 @@ It works with VRChat, Discord, YouTube, games and other programs. Captions can h
 You can type replies for VRChat, also in up to three other languages at once.
 The speech AI and the translator run on your own PC. Sound and captions stay there, unless you turn on sharing captions with VRChat.
 
-> **This is a dev version (1.4.0-dev), not a finished program.** Until now it ran on only two PCs: one with
+> **This is a dev version (1.5.0-dev), not a finished program.** Until now it ran on only two PCs: one with
 > AMD Radeon RX 7900 XT, AMD Ryzen 7 7800X3D and Windows 11, and the PC of a tester with **NVIDIA GeForce RTX 4090** and a modern
 > **Intel** processor. Others should work, but **nobody has tested them yet**.
 > If you try it, please [tell us how it went](#help-to-test).
@@ -52,6 +52,11 @@ line, a little smaller. You see fewer lines then. English as the second language
 the graphics card more work. When it is busy, the second language comes later or is missing.
 
 Dim words can appear in English while someone is speaking. The finished line changes to your language.
+
+**Live translation:** turn on **Settings > Translate words while people talk**. Then the dim words are in your language too.
+The darkest words are the newest. They can still change, and a half sentence can mean something else than the finished one.
+It is more work for the graphics card. When the card is busy, live translation pauses by itself and a yellow bar says it.
+Khmer, Lao, Burmese, Odia and Traditional Mongolian have only finished lines.
 If translation fails, the English words stay visible. XSOverlay can show those words if you enable captions.
 The VRChat chatbox gets finished translations only when you enable sharing.
 The English words of a failed translation stay out of it, unless you chose English as one of your languages.
@@ -121,6 +126,8 @@ Do not minimise the window, or XSOverlay may not be able to show it.
 Sounds also show as a small pop-up in VR. You can turn that off in Settings.
 Pop-ups for captions have the second language only when it is ready in half a second.
 
+**Pop up when captions stop** tells you in VR when captions do not work for more than 5 seconds, and when they work again.
+
 **If VR gets slow:** Settings > AI size > **Fast**. It uses about 1 GB of graphics memory, not 4 GB.
 
 ## Updates
@@ -184,6 +191,7 @@ Swear words are not hidden.
 | "The speech AI cannot start", or "The graphics card is too slow, or its driver hangs" | 1. Choose **Settings > AI size > Fast**. 2. Turn on **Safe graphics mode**. 3. Install the newest driver for your graphics card. 4. If nothing helps, please send a [test report](#help-to-test). |
 | "The Fast AI is used until you open the program again" | The graphics card was too full or too slow for the **Best** AI. Close games, then open the program again. |
 | Captions stop, repeat the same words, or make no sense | Turn on **Settings > AI size > Safe graphics mode**. |
+| "The graphics card had a problem", or SteamVR or the game stops while Voice Captions runs | Windows had to restart the graphics card. The program now uses the safe graphics mode until you close it. 1. Turn on **Settings > AI size > Safe graphics mode**, so that it is always on. 2. If it comes again, choose **AI size > Fast**. 3. Please send a [test report](https://github.com/DannyDISC/VoiceCaptions/issues/new?template=test-report.yml). |
 | "There is not enough graphics memory" | Close other games and programs, or choose **Settings > AI size > Fast**. |
 | A laptop uses the slow graphics chip | **Windows Settings > System > Display > Graphics**: add `whisper-server.exe` (in the folder `engine\bin\Release`) and choose **High performance**. Then close Voice Captions and open it again. |
 | VRChat does not show my text | Turn on OSC in VRChat (see above). |

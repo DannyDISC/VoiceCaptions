@@ -36,6 +36,7 @@ class Caption:
     delay: float    # seconds from the end of the speech to this text being ready
     second: str = ""       # the same words in the second caption language. It can come later, with the same id
     second_note: str = ""  # what stands in its place: "…" while it comes, or that it did not work
+    tail: int = 0          # how many letters at the end of `text` are so new that they can still change
 
 
 @dataclass(frozen=True)

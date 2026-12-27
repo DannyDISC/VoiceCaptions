@@ -27,3 +27,6 @@ CAPTION_LANGUAGES = {
 
 # The translator writes these in Arabic letters. VRChat shows such letters broken.
 ARABIC_LETTERS = frozenset(("ar", "fa", "ur", "ug", "sd", "ps", "ckb", "kk"))
+
+# No live translation: these need about two word parts for each English letter, and "mn" does not work well.
+FINISHED_ONLY = frozenset("mn lo km or my".split())

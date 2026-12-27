@@ -75,6 +75,34 @@ def cards() -> list[Card]:
     return sorted(dict.fromkeys(found), key=lambda card: -card.memory)
 
 
+def memory_in_use() -> int:
+    """How many bytes of graphics memory all programs use together, on the fullest card. 0 when Windows does not say."""
+    class Value(ctypes.Structure):   # PDH_FMT_COUNTERVALUE_ITEM_W with a 64-bit number
+        _fields_ = [("name", ctypes.c_wchar_p), ("status", ctypes.c_uint32), ("bytes", ctypes.c_int64)]
+
+    try:
+        pdh = ctypes.WinDLL("pdh")
+        query, counter = ctypes.c_void_p(), ctypes.c_void_p()
+        size, count = ctypes.c_uint32(), ctypes.c_uint32()
+        if pdh.PdhOpenQueryW(None, None, ctypes.byref(query)):
+            return 0
+        try:
+            path = r"\GPU Adapter Memory(*)\Dedicated Usage"
+            if (pdh.PdhAddEnglishCounterW(query, path, None, ctypes.byref(counter))
+                    or pdh.PdhCollectQueryData(query)):
+                return 0
+            answer = counter, 0x400, ctypes.byref(size), ctypes.byref(count)   # PDH_FMT_LARGE
+            pdh.PdhGetFormattedCounterArrayW(*answer, None)   # only asks for the size
+            buffer = ctypes.create_string_buffer(size.value)
+            if not size.value or pdh.PdhGetFormattedCounterArrayW(*answer, buffer):
+                return 0
+            return max((value.bytes for value in (Value * count.value).from_buffer(buffer)), default=0)
+        finally:
+            pdh.PdhCloseQuery(query)
+    except (OSError, AttributeError, ValueError):
+        return 0
+
+
 def processor() -> str:
     return " ".join(str(_values(_PROCESSOR, ("ProcessorNameString",))[0] or "unknown").split())
 

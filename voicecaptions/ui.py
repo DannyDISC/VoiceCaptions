@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 
 from . import __version__
 from .events import Caption, Reply, SoundEvent, Source
-from .languages import ARABIC_LETTERS, CAPTION_LANGUAGES
+from .languages import ARABIC_LETTERS, CAPTION_LANGUAGES, FINISHED_ONLY
 from .settings import CAPTION_CHOICES, REPLY_CHOICES, Settings
 
 if TYPE_CHECKING:
@@ -61,6 +61,7 @@ BORDER = "#34415A"
 TEXT = "#FFFFFF"
 LIVE = "#9DB2D0"
 DIM = "#B3BFD2"
+NEWEST = "#8494B2"    # live words that came only once: they can still change
 SECOND = "#DCE5F2"    # the same words in a second language: calmer than the first one, but not dim as live words
 ACCENT = "#6CB4FF"
 ON_ACCENT = "#04111F"
@@ -277,6 +278,7 @@ class _Line:
     emoji: str = ""
     alert: bool = False
     live: bool = False
+    tail: int = 0                  # letters at the end of live words that are the newest
     count: int = 1                 # how many times a sound was heard
     size: int = 0                  # letter size of a sound label
     started: float = 0.0           # when the person began to speak
@@ -381,6 +383,7 @@ class CaptionView(QAbstractScrollArea):
         text, tag = _clean(caption.text), _clean(caption.language)
         notes = [(_clean(words), role) for words, role in ((caption.second, "second"), (caption.second_note, "wait"))
                  if words]
+        tail = 0 if caption.final else min(caption.tail, len(text))
         line = find(self._lines)
         if finished and not line:  # cleared, or very old: it does not come back, but "Undo clear" has the newest words
             if line := find(self._cleared):
@@ -393,10 +396,10 @@ class CaptionView(QAbstractScrollArea):
                 self._cleared.remove(gone)  # it was not speech, so "Undo clear" must not bring it back
         elif line:
             line.text, line.tag, line.live, line.updated = text, tag, not caption.final, time.monotonic()
-            line.notes = notes
+            line.notes, line.tail = notes, tail
             self._place([line])
         else:
-            self._add(_Line("speech", caption.id, text, tag, live=not caption.final, started=caption.started,
+            self._add(_Line("speech", caption.id, text, tag, live=not caption.final, tail=tail, started=caption.started,
                             notes=notes))
         if (not caption.final or caption.second_note == COMING) and not self._stale_timer.isActive():
             self._stale_timer.start()
@@ -768,9 +771,13 @@ class CaptionView(QAbstractScrollArea):
             painter.drawText(box, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, tag)
         painter.setPen(QColor(color))
         if line.layout:
-            line.layout.draw(painter, QPointF(left, y + above))
+            newest = QTextLayout.FormatRange()
+            newest.start, newest.length = len(line.plain()) - line.tail, line.tail
+            newest.format.setForeground(QColor(NEWEST))
+            line.layout.draw(painter, QPointF(left, y + above), [newest] if line.live and line.tail else [])
         for (layout, place), (_, role) in zip(line.small, line.notes):
-            painter.setPen(QColor(you if role == "second" and line.kind == "you" else self.ROLES[role]))
+            second = you if line.kind == "you" else LIVE if line.live else self.ROLES["second"]
+            painter.setPen(QColor(second if role == "second" else self.ROLES[role]))
             layout.draw(painter, QPointF(left, y + above + place))
 
     def _paint_sound(self, painter: QPainter, line: _Line, left: float, y: float, width: float) -> None:
@@ -1886,6 +1893,7 @@ class SettingsPage(Page):
         self.second.clicked.connect(lambda: self.open_caption_languages.emit("caption_second_language"))
         box.addWidget(self.second)
         self._switch(box, "live", "Show words while people talk")
+        self._switch(box, "live_translate", "Translate words while people talk")
 
         box = self.card("Translator", "Captions and replies in other languages need one download of 1.38 GB. It uses "
                                       "about 1.7 GB of graphics memory. It works on this PC, without the internet.")
@@ -1950,6 +1958,7 @@ class SettingsPage(Page):
         self.set_xsoverlay("waiting", "")
         self._switch(box, "xs_sounds", "Pop up for sounds", "A small message in VR")
         self._switch(box, "xs_captions", "Pop up for finished captions", "Useful when this window is not pinned in VR")
+        self._switch(box, "xs_trouble", "Pop up when captions stop", "And when they work again")
 
         box = self.card("Updates", f"You have version {__version__}.")
         self._switch(box, "check_updates", "Look for updates",
@@ -2032,8 +2041,16 @@ class SettingsPage(Page):
         same = s.caption_second and s.caption_second_language == s.caption_language
         self.second.set_note(_about(s.caption_second_language, AGAIN if same else ""))
         self.second.setEnabled(s.caption_second)
-        live = "Dim words can still change." if s.caption_language == "en" else "Dim words stay in English."
+        translated = s.live and s.live_translate and s.caption_language not in ("en", *FINISHED_ONLY)
+        live = ("Dim words can still change, the darker ones most." if translated else
+                "Dim words can still change." if s.caption_language == "en" else "Dim words stay in English.")
         self.switches["live"].set_note(live + " White words are done. (?) means the words may be wrong.")
+        row = self.switches["live_translate"]
+        row.setEnabled(s.live and s.caption_language not in ("en", *FINISHED_ONLY))
+        row.set_note("Not needed: your captions are in English." if s.caption_language == "en" else
+                     f"{CAPTION_LANGUAGES[s.caption_language]} is too slow for this." if s.caption_language in FINISHED_ONLY
+                     else "First turn on the switch above." if not s.live else
+                     "More work for the graphics card. If a game gets slow or VR stops, turn this off.")
         for name in ("vrchat_captions", "vrchat_sounds"):
             self.switches[name].setEnabled(s.vrchat)
         self.replies.set_note(f"To {' + '.join(replies)}" if replies else "Off")
@@ -2080,6 +2097,7 @@ class CaptionWindow(QWidget):
         self._alerts = {category.key for category in categories if category.group == "alert"}
         self._status: dict[str, tuple[str, str]] = {}
         self._translation = ("checking", "")  # what the translator said last
+        self._live_busy = False               # live translation pauses
         self._replies = 0                 # how many were typed
         self._openers: dict[QWidget, QWidget] = {}  # where Back leads to, for pages that open from several places
         self._update = _Update()
@@ -2211,6 +2229,10 @@ class CaptionWindow(QWidget):
             elif stay:
                 stay()
             return
+        if part == "live":
+            self._live_busy = state == "waiting"
+            self._show_translation()
+            return
         if part == "xsoverlay":
             self.settings_page.set_xsoverlay(state, message)
             return
@@ -2267,8 +2289,11 @@ class CaptionWindow(QWidget):
             notice = " ".join([short, *effects])
             missing = " ".join(effect for effect in effects if effect not in message)
             message = (message or short) + ("\n" + missing if missing else "")
+        busy = ""
+        if state == "ready" and self._live_busy and self.settings.live_translate and codes[0] != "en":
+            busy = "The graphics card is busy. Words are in English until a line is finished."
         page = self.settings_page
-        self.translation_notice.setText(notice)
+        self.translation_notice.setText(notice or busy)
         self.replies_page.set_translator(notice if replies else "")
         page.translation.setText(message)
         page.translation.setVisible(bool(message))

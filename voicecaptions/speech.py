@@ -179,13 +179,14 @@ class SpeechEngine:
     MODELS = {"best": "ggml-large-v3.bin", "fast": "ggml-medium-q5_0.bin"}
 
     _LOAD_SECONDS = 180.0     # a slow disk needs long for the 3 GB model
-    _REQUEST_SECONDS = 20.0   # normal is under 1 s; longer means the server hangs
+    _REQUEST_SECONDS = 12.0   # normal is under 1 s, the slowest known one 3.5 s; longer means the server hangs
     _MAX_REFUSED = 5          # in a row; each sentence is tried three times
     _STABLE_SECONDS = 60.0
     _MAX_WAIT = 30.0
     _MAX_CRASHES = 2          # then the safe graphics mode is used
     _FIRST_SECONDS = 60       # the first request makes the graphics programs, which some drivers do slowly
-    _GOOD_RUN = 600           # after this many seconds without trouble, crashes before it are forgotten
+    _GOOD_RUN = 6 * 3600      # after this many seconds without trouble, crashes before it are forgotten.
+    #                           On a tester's PC the driver failed every one to three hours, always during a game
     _SLOW_SECONDS = 5         # a card that needs this long for one request is too slow for the Best AI
 
     _CARD = re.compile(rb"ggml_vulkan: (\d+) = (.+) \(.*\) \| uma: (\d)")
@@ -198,6 +199,7 @@ class SpeechEngine:
     _NO_ANSWER = "The graphics card is too slow for the speech AI, or its driver hangs. " + _NEW_DRIVER
     _NO_MEMORY = "There is not enough graphics memory for the speech AI. Close other programs or games."
     _OLD_PROCESSOR, _NO_FILE, _BAD_FILE = 0xC000001D, 0xC0000135, 0xC000007B   # exit codes of Windows
+    _CARD_RESET = 0xC0000374  # how the server ends when Windows restarts the graphics card under it
 
     def __init__(self, root: Path, model: str, on_status: Callable[[str, str], None], safe: bool = False,
                  on_note: Callable[[str], None] = lambda _message: None) -> None:
@@ -208,6 +210,7 @@ class SpeechEngine:
         self._hidden_card = ""      # a faster one that the engine cannot see
         self._trouble = ""          # of the last start: "no card", "memory", "slow" or "hangs"
         self._crashes = 0
+        self._failed = False        # the last request got no answer, so this program ended the server
         self._worked = False        # it was ready at least once, so this PC can do it
         self._on_status = on_status
         self._on_note = on_note
@@ -226,6 +229,11 @@ class SpeechEngine:
     @property
     def ready(self) -> bool:
         return self._ready.is_set()
+
+    @property
+    def safe(self) -> bool:
+        """Whether it leaves out what some drivers have trouble with. It can turn this on itself."""
+        return self._safe
 
     @property
     def summary(self) -> str:
@@ -279,8 +287,7 @@ class SpeechEngine:
                 if self._stop.is_set():
                     return None
                 log.warning("the speech server did not answer (%s)", type(error).__name__)
-                if isinstance(error, TimeoutError):
-                    self._crashes += 1
+                self._failed = isinstance(error, (TimeoutError, ValueError))   # else it ended by itself
                 # It is dead or it hangs. Ending it makes the supervisor start a new one.
                 self._ready.clear()
                 self._kill()
@@ -354,8 +361,6 @@ class SpeechEngine:
             self._kill()
             if self._stop.is_set():
                 break
-            if ran >= self._GOOD_RUN:
-                self._crashes = min(self._crashes, 1)
             if self._help_itself():
                 failures = 0
                 continue
@@ -380,9 +385,12 @@ class SpeechEngine:
                       else "The graphics card is too slow")
             self._note(f"{reason} for the Best AI. The Fast AI is used until you open the program again.")
         elif self._crashes >= self._MAX_CRASHES and not self._safe:
-            self._safe = True
-            self._note("The speech AI stopped two times. It uses the safe graphics mode until you close the program. "
-                       "To keep this mode, turn it on in Settings.")
+            self._safe, self._crashes = True, 0
+            self._note("The graphics card had a problem. The speech AI uses the safe graphics mode until you close the "
+                       "program. To keep this mode, turn it on in Settings.")
+        elif self._crashes >= self._MAX_CRASHES and self._model.name == self.MODELS["best"]:
+            self._model, self._crashes = self._model.with_name(self.MODELS["fast"]), 0
+            self._note("The graphics card had a problem again. The Fast AI is used until you open the program again.")
         else:
             return False
         return True
@@ -443,7 +451,8 @@ class SpeechEngine:
     def _look_back(self, process: subprocess.Popen, last_words: deque[bytes], was_ready: bool) -> None:
         """Find out why the server ended or did not start."""
         code, words = process.poll(), b" | ".join(last_words).decode("utf-8", "replace")
-        log.error("the speech server %s (exit code %s): %s", "ended" if was_ready else "did not start", code, words)
+        log.error("the speech server %s (exit code %s, graphics memory in use: %.1f GB): %s",
+                  "ended" if was_ready else "did not start", code, pc.memory_in_use() / pc.GB, words)
         self._check_exit_code(code)
         if self._trouble == "no card":
             self._card = None
@@ -452,6 +461,10 @@ class SpeechEngine:
             return   # the driver is updated now, or a laptop turned the card off: look again soon
         if "OutOfDeviceMemory" in words or "failed to allocate" in words:
             self._trouble = "memory"
+        elif code == self._CARD_RESET or self._failed:
+            # Windows restarted the graphics card, or it hangs. That can take the game or SteamVR down too, so there
+            # is no second try with the same settings.
+            self._crashes += self._MAX_CRASHES
         elif self._trouble == "hangs" or code not in (None, 1):   # 1: it was ended by this program
             self._crashes += 1
 
@@ -473,7 +486,7 @@ class SpeechEngine:
             probe.bind(("127.0.0.1", 0))
             self._port = probe.getsockname()[1]
         card = self._find_card()
-        self._trouble, self._loaded = "", False
+        self._trouble, self._loaded, self._failed = "", False, False
         job = _TiedProcesses()
         try:
             # The model is given by name from its own folder, because the server cannot open a path
@@ -503,6 +516,8 @@ class SpeechEngine:
             self._ready.set()
             self._tell("ok", "Ready")
             process.wait()
+            if time.monotonic() - since >= self._GOOD_RUN:
+                self._crashes = 0
             if not self._stop.is_set():
                 reader.join(1)
                 self._look_back(process, last_words, was_ready=True)

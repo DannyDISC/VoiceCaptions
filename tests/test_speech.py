@@ -657,6 +657,7 @@ if kind != "no card":
 if "none" in args: end(3)
 safe = "-nfa" in args and os.environ.get("GGML_VK_DISABLE_COOPMAT") == os.environ.get("GGML_VK_DISABLE_COOPMAT2") == "1"
 if kind == "crash" and not safe: end(0xC0000005)
+big = "large" in args[args.index("-m") + 1]
 if kind == "memory" and "large" in args[args.index("-m") + 1]:
     print("ggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory"); end(0xC0000409)
 print("whisper_backend_init_gpu: no GPU found" if kind == "no card" else "using device " + args[args.index("--device") + 1])
@@ -666,6 +667,8 @@ class Answer(BaseHTTPRequestHandler):
         sent_before.append(bool(sent))
         if sent and (kind == "slow" or kind == "slow once" and sum(sent_before) == 2 or kind == "slow best" and "large" in args[args.index("-m") + 1]): time.sleep(0.4)
         if sent and kind == "hang" and not safe: time.sleep(60)
+        if len(sent) > 90000 and (kind == "reset" and not safe or kind == "reset again" and big): end(0xC0000374)
+        if len(sent) > 90000 and kind == "stuck" and not safe: time.sleep(60)
         body = json.dumps({"segments": []}).encode()
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     do_POST = do_GET
@@ -719,6 +722,43 @@ class OtherPcTest(unittest.TestCase):
         self.assertIn("Best", engine.summary)
         self.assertIn("safe graphics mode on", engine.summary)
         self.assertEqual(len(self.notes), 1)
+
+    def ask(self, engine: SpeechEngine) -> object:
+        """Three seconds of sound: longer than the noise at the start, so only this can bring the trouble."""
+        self.assertTrue(wait_for(lambda: engine.ready, 30))
+        return engine.translate(np.zeros(3 * 16000, np.float32))
+
+    def test_windows_restarts_the_graphics_card_once(self):
+        engine = self.start("reset")
+        self.assertIsNone(self.ask(engine))
+        self.assertTrue(wait_for(lambda: engine.safe and engine.ready, 30))   # at once, not after a second time
+        self.assertIsNotNone(self.ask(engine))
+        self.assertIn("Best", engine.summary)
+        self.assertEqual(len(self.notes), 1)
+        self.assertIn("The graphics card had a problem.", self.notes[0])
+
+    def test_windows_restarts_the_graphics_card_again(self):
+        engine = self.start("reset again")
+        self.ask(engine)
+        self.assertTrue(wait_for(lambda: engine.safe, 30))
+        self.ask(engine)
+        self.assertTrue(wait_for(lambda: "Fast" in engine.summary, 30))
+        self.assertIsNotNone(self.ask(engine))
+        self.assertEqual(len(self.notes), 2)
+
+    def test_a_request_that_hangs(self):
+        with mock.patch.object(SpeechEngine, "_REQUEST_SECONDS", 1):
+            engine = self.start("stuck")
+            self.assertIsNone(self.ask(engine))
+            self.assertTrue(wait_for(lambda: engine.safe and engine.ready, 30))
+            self.assertIsNotNone(self.ask(engine))
+
+    def test_a_reset_after_a_long_good_run_counts_too(self):
+        engine = self.start("reset")
+        self.assertTrue(wait_for(lambda: engine.ready, 30))
+        engine._GOOD_RUN = 0
+        self.ask(engine)
+        self.assertTrue(wait_for(lambda: engine.safe, 30))
 
     def test_safe_mode_from_the_start(self):
         engine = self.start("crash", safe=True)

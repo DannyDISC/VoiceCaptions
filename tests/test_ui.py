@@ -1533,10 +1533,24 @@ class Updates(WindowCase):
 
 
 class SettingsPages(WindowCase):
+    def test_live_translation_is_dimmed_when_it_does_nothing(self):
+        for language, live, words in (("fr", True, "graphics card"), ("en", True, "Not needed"),
+                                      ("km", True, "too slow"), ("fr", False, "First turn on")):
+            with self.subTest(language, live=live):
+                w = self.make(caption_language=language, live=live)
+                row = w.settings_page.switches["live_translate"]
+                self.assertEqual(row.isEnabled(), words == "graphics card")
+                self.assertIn(words, row.note)
+        w = self.make(caption_language="fr")
+        w.settings_page.switches["live_translate"].click()
+        self.assertTrue(w.settings.live_translate)
+
     def test_every_switch_changes_its_setting_at_once(self):
         w = self.make()
         w.open_settings()
         for name, row in w.settings_page.switches.items():
+            if name == "live_translate":
+                continue   # dimmed with English, see the test above
             before = getattr(w.settings, name)
             count = len(w.changes)
             row.click()
@@ -1553,7 +1567,7 @@ class SettingsPages(WindowCase):
             self.assertIs(w.pages.currentWidget(), w.settings_page, name)
         self.assertEqual(set(w.settings_page.switches), {
             "caption_second", "live", "safe_graphics", "on_top", "show_language", "vrchat", "vrchat_captions",
-            "vrchat_sounds", "sounds", "xs_sounds", "xs_captions", "check_updates"})
+            "vrchat_sounds", "sounds", "xs_sounds", "xs_captions", "xs_trouble", "live_translate", "check_updates"})
 
     def test_second_caption_language(self):
         w = self.make()
@@ -1851,6 +1865,34 @@ class Window(WindowCase):
                   (ui.DIM, ui.SURFACE), (ui.WARN, ui.SURFACE), (ui.ON_ACCENT, ui.ACCENT)]
         for front, back in pairs:
             self.assertGreaterEqual(contrast(front, back), 7, (front, back))
+
+    def test_the_newest_live_words_are_darker(self):
+        def colours(**more) -> set[str]:
+            w = self.make(caption_language="fr", show_language=False)
+            w.show_caption(Caption(1, "Bonjour tout le monde", "German", False, 1.0, 1.0, 0.5, **more))
+            pump()
+            picture = w.view.viewport().grab().toImage()
+            return {picture.pixelColor(x, y).name() for x in range(picture.width()) for y in range(picture.height())}
+        newest = ui.NEWEST.lower()
+        self.assertNotIn(ui.SECOND.lower(), colours(second="Hello everyone"))   # white only when it is done
+        self.assertNotIn(newest, colours())
+        self.assertIn(newest, colours(tail=8))
+        w = self.make(caption_language="fr")
+        w.show_caption(Caption(1, "Bonjour", "German", False, 1.0, 1.0, 0.5, tail=99))   # never more than the text
+        self.assertEqual(w.view._lines[-1].tail, 7)
+        w.show_caption(Caption(1, "Bonjour", "German", True, 1.0, 1.0, 0.5, tail=3))
+        self.assertEqual(w.view._lines[-1].tail, 0)
+
+    def test_the_notice_of_a_busy_graphics_card(self):
+        w = self.make(caption_language="fr", live_translate=True)
+        w.set_status("translation", "ready", "")
+        w.set_status("live", "waiting", "")
+        self.assertIn("graphics card is busy", w.translation_notice.text())
+        w.set_status("translation", "error", "")
+        self.assertIn("unavailable", w.translation_notice.text())   # the bigger trouble is what counts
+        w.set_status("translation", "ready", "")
+        w.set_status("live", "ok", "")
+        self.assertEqual(w.translation_notice.text(), "")
 
     def test_only_allowed_imports(self):
         source = (ROOT / "voicecaptions" / "ui.py").read_text(encoding="utf-8")

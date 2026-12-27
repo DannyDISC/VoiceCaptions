@@ -11,7 +11,7 @@ import re
 import threading
 import time
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
@@ -26,6 +26,7 @@ from . import __version__, pc
 from .audio import AudioCapture, list_sources
 from .events import Caption, Reply, SoundEvent
 from .languages import CAPTION_LANGUAGES
+from .live import LiveTranslation
 from .settings import Settings
 from .sounds import CATEGORIES, SoundDetector
 from .speech import LANGUAGES, MISSED, UNCLEAR, UNSURE, SpeechEngine, SpeechPipeline
@@ -54,6 +55,8 @@ NOT_UPDATED = "The update could not start. Your version did not change. Please o
 # VRChat and XSOverlay cannot change a text later, so they wait a moment for the second caption language: at most this
 # many seconds after the first one. The window does not wait.
 SECOND_SECONDS = {"vrchat": 2.0, "xsoverlay": 0.5}
+TROUBLE_AFTER = 5.0    # seconds without captions, then XSOverlay says it: a deaf person cannot know that people talk
+TROUBLE_AGAIN = 180.0  # seconds before it may say so again
 SECOND_IS_SLOW = 1.0  # and not at all while the middle of the last answers in that language took longer than this
 REPLY_SECONDS = 7.0   # a typed reply waits this long for its translation, then the person's own words are sent
 TIMES_EVERY = 10.0    # seconds between two messages with the times for a problem report
@@ -151,6 +154,71 @@ class _Spoken(_Words):
         return [*filter(None, [public_translation(self.text, self.answers.get(self.codes[0]) or "")]), *more]
 
 
+class _Trouble:
+    """Says when captions stopped for some seconds and when they work again, but not again and again."""
+
+    def __init__(self, tell: Callable[[bool], None]) -> None:
+        self._tell = tell
+        self._lock = threading.Lock()  # nobody is called while it is held
+        self._bad: set[str] = set()    # the parts that do not work
+        self._worked: set[str] = set() # the start of the program is no trouble
+        self._timer: threading.Timer | None = None
+        self._told = False
+        self._again = 0.0
+
+    def news(self, part: str, works: bool) -> None:
+        over = False
+        with self._lock:
+            if works:
+                self._worked.add(part)
+                self._bad.discard(part)
+                if not self._bad:
+                    self._cancel()
+                    over, self._told = self._told, False
+            elif part in self._worked:
+                self._bad.add(part)
+                if self._timer is None and not self._told:
+                    self._start(TROUBLE_AFTER)
+        if over:
+            self._tell(False)
+
+    def _late(self) -> None:
+        with self._lock:
+            now = time.monotonic()
+            self._timer = None
+            if not self._bad:
+                return
+            if now < self._again:
+                self._start(self._again - now)
+                return
+            self._told, self._again = True, now + TROUBLE_AGAIN
+        self._tell(True)
+
+    def forget(self, part: str) -> None:
+        with self._lock:
+            self._worked.discard(part)
+            self._bad.discard(part)
+            if not self._bad:
+                self._cancel()
+
+    def _start(self, seconds: float) -> None:
+        self._timer = threading.Timer(seconds, self._late)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _cancel(self) -> None:
+        if self._timer:
+            self._timer.cancel()
+            self._timer = None
+
+    def stop(self) -> None:
+        with self._lock:
+            self._cancel()
+            self._worked.clear()
+            self._bad.clear()
+            self._told = False
+
+
 def _middle(numbers: Iterable[float]) -> float:
     numbers = sorted(numbers)
     half = len(numbers) // 2
@@ -196,6 +264,9 @@ class Controller:
         self._second_took: deque[float] = deque(maxlen=5)  # seconds that the second language came after the first one
         self._live_lock = threading.Lock()
         self._live: Caption | None = None       # the last words in the window of someone who still talks
+        self._live_words = LiveTranslation(self._show_live, self._on_busy, without_source)
+        self._safe = False                      # the speech AI had to turn on the safe graphics mode
+        self._trouble = _Trouble(self._tell_trouble)
 
         # Numbers for a problem report, never words
         self._times_lock = threading.Lock()
@@ -253,6 +324,10 @@ class Controller:
             reply.stop_waiting()
             # Not from here: this news would overtake older news that is on its way from another thread.
             self._jobs.submit(self.bridge.reply.emit, reply.news)
+        if new_languages or old.source != new.source:
+            self._live_words.forget()
+        if old.live_translate and not new.live_translate:
+            self._live_words.fresh()  # no notice about something that is off
         if new_languages:
             self._jobs.submit(self._give_up)  # not from here, for the same reason
         needed = new.needs_translator()
@@ -277,7 +352,7 @@ class Controller:
             chatbox = self._chatbox
             if chatbox is not None:
                 chatbox.forget_captions()  # off means off: also for the words that still wait
-        if (new.xs_sounds or new.xs_captions) != (old.xs_sounds or old.xs_captions):
+        if (new.xs_sounds or new.xs_captions or new.xs_trouble) != (old.xs_sounds or old.xs_captions or old.xs_trouble):
             self._run(self._start_xsoverlay)
         if new.sounds != old.sounds:
             self._run(self._start_sounds)
@@ -302,6 +377,7 @@ class Controller:
         with self._times_lock:
             if self._times_timer:
                 self._times_timer.cancel()
+        self._trouble.stop()
         if self._chatbox:
             self._chatbox.forget_captions()
         if self._xsoverlay:
@@ -356,7 +432,7 @@ class Controller:
     def _start_xsoverlay(self) -> None:
         self._stop_part("_xsoverlay")
         s = self.settings
-        if s.xs_sounds or s.xs_captions:
+        if s.xs_sounds or s.xs_captions or s.xs_trouble:
             self._xsoverlay = XSOverlayNotifier(self._status_from("xsoverlay"))
 
     def _start_sounds(self) -> None:
@@ -371,11 +447,12 @@ class Controller:
             self._detector.disabled = set(self.settings.sounds_off)
 
     def _start_speech(self) -> None:
+        self._trouble.forget("speech")  # a new start is no trouble
         self._stop_part("_pipeline")
         self._stop_part("_engine")
         s = self.settings
         self._engine = SpeechEngine(
-            self.root, s.model, self._on_speech_status, s.safe_graphics,
+            self.root, s.model, self._on_speech_status, s.safe_graphics or self._safe,
             lambda message: self.bridge.status.emit("notice", "error", message),
         )
         with self._times_lock:
@@ -416,11 +493,12 @@ class Controller:
             self._times["translation"].clear()
         with self._spoken_lock:
             self._second_took.clear()
+        self._live_words.fresh()
         if not settings.needs_translator():
             status("off", "")
             return
         try:
-            self._translator = Translator(self.root, status, settings.safe_graphics)
+            self._translator = Translator(self.root, status, settings.safe_graphics or self._safe)
             self._translator.took = partial(self._took, "translation")
             self._translator.start(download)
         except Exception:
@@ -429,9 +507,7 @@ class Controller:
 
     def _start_audio(self) -> None:
         self._stop_part("_capture")
-        self._capture = AudioCapture(
-            self.settings.source, self._on_block, self._status_from("audio")
-        )
+        self._capture = AudioCapture(self.settings.source, self._on_block, self._on_audio_status)
         self._capture.start()
 
     def _status_from(self, part: str):
@@ -439,9 +515,26 @@ class Controller:
 
     def _on_speech_status(self, state: str, message: str) -> None:
         self.bridge.status.emit("speech", state, message)
+        self._trouble.news("speech", state == "ok")
         engine = self._engine
+        if engine is not None and engine.safe and not (self._safe or self.settings.safe_graphics):
+            self._safe = True  # the same driver runs the translator
+            if self.settings.needs_translator():
+                self._restart_translator()
         if state != "waiting" and engine is not None:
             self.bridge.status.emit("engine", state, engine.summary)
+
+    def _on_audio_status(self, state: str, message: str) -> None:
+        self.bridge.status.emit("audio", state, message)
+        self._trouble.news("audio", state != "error")  # "waiting" is normal: the chosen program is not open
+
+    def _tell_trouble(self, stopped: bool) -> None:
+        xsoverlay = self._xsoverlay
+        if xsoverlay is not None and self.settings.xs_trouble and not self._closing:
+            xsoverlay.notify("Voice Captions", "Captions stopped. Trying again." if stopped else "Captions work again.", 5.0)
+
+    def _on_busy(self, busy: bool) -> None:
+        self.bridge.status.emit("live", "waiting" if busy else "ok", "")
 
     # Sound in (audio thread)
 
@@ -467,20 +560,26 @@ class Controller:
     # Results out (worker threads)
 
     def _on_caption(self, caption: Caption) -> None:
+        text = caption.text.replace(MISSED, "").replace(UNCLEAR, "").strip().removesuffix(UNSURE)
+        first, *others = self.settings.caption_languages()
         if not caption.final:
-            self._show_live(caption)
+            if self.settings.live_translate and first != "en":
+                self._live_words.heard(caption, text, first, self._translator, "en" in others)
+            else:
+                self._show_live(caption)
             return
+        ready, translated = self._live_words.end(caption, text, first)
         with self._live_lock:
             if self._live and self._live.id == caption.id:
                 self._live = None
-        text = caption.text.replace(MISSED, "").replace(UNCLEAR, "").strip().removesuffix(UNSURE)
         if not text:
             self.bridge.caption.emit(caption)
             return
         translator = self._translator
         with self._spoken_lock:  # apply() changes the settings and forgets the lines with the same lock
             s = self.settings
-            line = _Spoken(caption, text, s.caption_languages(), s.live and translator is not None)
+            # No English in between when the window has these words in the caption language already.
+            line = _Spoken(caption, text, s.caption_languages(), s.live and translator is not None and not translated)
             if "en" in line.codes:
                 line.answers["en"] = text
             for output, on in (("vrchat", s.vrchat and s.vrchat_captions), ("xsoverlay", s.xs_captions)):
@@ -493,7 +592,9 @@ class Controller:
             if code == "en":
                 continue
             done = partial(self._on_words, line, code, translator)
-            if translator is None or not translator.submit(text, code, done, "caption", place > 0):
+            if ready and code == first:
+                done(ready)  # the last live words were the whole sentence
+            elif translator is None or not translator.submit(text, code, done, "caption", place > 0):
                 self._on_words(line, code, None, None)
         self._share(line)
 
@@ -538,7 +639,7 @@ class Controller:
             if words is None:
                 return
             # "…" keeps the place of the second language, so that nothing jumps when the line is finished.
-            shown = replace(words, second_note="…" if self._second_can_come() else "")
+            shown = replace(words, second_note="…" if self._second_can_come() and not words.second else "")
             if caption or shown != self._live:
                 self._live = shown
                 self.bridge.caption.emit(shown)

@@ -27,6 +27,7 @@ class Settings:
     caption_second_language: str = "en"
     model: str = "best"            # "best" (large-v3) or "fast" (medium)
     live: bool = True              # show words while the person is still talking
+    live_translate: bool = False   # translate these words too. Off at first: it is more work for the graphics card
     safe_graphics: bool = False    # for graphics drivers that give wrong text or crash
 
     # Sound labels
@@ -57,6 +58,7 @@ class Settings:
     # XSOverlay pop-ups
     xs_sounds: bool = True
     xs_captions: bool = False
+    xs_trouble: bool = True          # say when captions stopped, and when they work again
 
     # New versions
     check_updates: bool = True       # look on GitHub once a day, see update_check_due in app.py

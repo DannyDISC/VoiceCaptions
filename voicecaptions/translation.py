@@ -43,6 +43,7 @@ _LANES = {
     "caption": _Lane(4, 5.0),
     "caption+": _Lane(4, 8.0, True),  # a finished line in the second language: never before the first one of any line
     "check": _Lane(2, 10.0, True),  # a sent reply, translated back
+    "live": _Lane(1, 1.5, True),    # words of someone who still talks: only the newest ones, and after all others
 }
 
 
@@ -56,6 +57,7 @@ class _Request(NamedTuple):
 
 
 _ANSWER_SECONDS = 8.0
+_LIVE_SECONDS = 2.0  # live words are old by then. The next ones come soon
 _BAD_IN_A_ROW = 3  # a server can say that it is well while its graphics card hangs
 
 # In tests the English prompt gave Tamil and Arabic for these two. The makers' Chinese prompt works.
@@ -315,6 +317,7 @@ class Translator:
         self._wake = threading.Condition()  # guards the lanes, _ready and _process
         self._lanes: dict[str, deque[_Request]] = {kind: deque() for kind in _LANES}
         self.took: Callable[[float], None] = lambda seconds: None  # hears how long each request took
+        self.live_seconds = 0.3  # how long live words take now, about. Without the waiting for others
         self._thread: threading.Thread | None = None
         self._process: subprocess.Popen | None = None
         self._key = ""
@@ -358,7 +361,7 @@ class Translator:
         if (not text.strip() or len(text) > 1200 or _MARKER.search(text) or language not in CAPTION_LANGUAGES
                 or name not in _LANES or self._stop.is_set()):
             return False
-        if kind != "caption" and not any(map(str.isalpha, _FACE.sub("", text))):
+        if kind not in ("caption", "live") and not any(map(str.isalpha, _FACE.sub("", text))):
             self._complete(done, text)  # only emoji, numbers or a smile: the same in every language
             return True
         dropped = None
@@ -551,14 +554,25 @@ class Translator:
             if request is None:
                 continue
             result = seconds = None
+            live = request.kind == "live"
+            begin = time.perf_counter()
             try:
                 if time.monotonic() - request.since <= _LANES[request.lane].wait:
-                    begin = time.perf_counter()
-                    result = self._translate(request.text, request.language, request.kind)
+                    # The same request as for a finished line, so that its answer can be used for that line too.
+                    result = self._translate(request.text, request.language, "caption" if live else request.kind,
+                                             _LIVE_SECONDS if live else 0)
                     seconds = time.perf_counter() - begin
                     bad = 0
+                    if live:
+                        self._took_live(seconds)
             except Exception as error:
-                bad += 1
+                # A late answer for live words says only that the graphics card is busy.
+                late = live and isinstance(error, TimeoutError)
+                bad += not late
+                if live:
+                    self._took_live(_LIVE_SECONDS)
+                if late:
+                    continue  # after `finally`, which answers with None
                 if not self._stop.is_set():
                     log.warning("a translation failed (%s)", type(error).__name__)
             finally:
@@ -569,6 +583,9 @@ class Translator:
             # One slow answer is no reason for a new server, which would take many seconds.
             if bad and (bad >= _BAD_IN_A_ROW or not self._alive(process)):
                 raise ConnectionError
+
+    def _took_live(self, seconds: float) -> None:
+        self.live_seconds += 0.3 * (min(seconds, _LIVE_SECONDS) - self.live_seconds)
 
     def _translate(self, text: str, language: str, kind: str = "caption", timeout: float = 0) -> str | None:
         prepared, tags = _protect(text, kind)
