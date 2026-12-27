@@ -10,12 +10,20 @@ from pathlib import Path
 from .languages import CAPTION_LANGUAGES
 
 
+# The switch and the language of each choice, the first one first. One more language is one more pair here.
+CAPTION_CHOICES = (("", "caption_language"), ("caption_second", "caption_second_language"))
+REPLY_CHOICES = (("reply_translate", "reply_language"), ("reply_second", "reply_second_language"),
+                 ("reply_third", "reply_third_language"))
+
+
 @dataclass
 class Settings:
     # Listening
     source: str = "default"        # a Source.id
     language: str = "auto"         # "auto" or a Whisper code such as "de"
     caption_language: str = "en"  # text after a sentence ends
+    caption_second: bool = False  # also show finished lines in a second language
+    caption_second_language: str = "en"
     model: str = "best"            # "best" (large-v3) or "fast" (medium)
     live: bool = True              # show words while the person is still talking
     safe_graphics: bool = False    # for graphics drivers that give wrong text or crash
@@ -42,6 +50,8 @@ class Settings:
     reply_language: str = ""         # a code of CAPTION_LANGUAGES; "" = not chosen yet, which counts as off
     reply_second: bool = False       # also show a second language, in brackets
     reply_second_language: str = "en"
+    reply_third: bool = False        # and a third one; only together with the second
+    reply_third_language: str = ""   # "" = not chosen yet
 
     # XSOverlay pop-ups
     xs_sounds: bool = True
@@ -52,11 +62,27 @@ class Settings:
     update_checked: int = 0          # time.time() of the last look
     ignored_update: str = ""         # the version that the person does not want, "1.4.0-dev"
 
+    def _languages(self, choices: tuple[tuple[str, str], ...]) -> list[str]:
+        """The codes that count, never the same twice. The first switch that is off, or that has no language, ends it."""
+        codes: list[str] = []
+        for switch, name in choices:
+            if switch and not getattr(self, switch) or not getattr(self, name):
+                break
+            codes.append(getattr(self, name))
+        return list(dict.fromkeys(codes))
+
+    def caption_languages(self) -> list[str]:
+        return self._languages(CAPTION_CHOICES)
+
+    def reply_languages(self) -> list[str]:
+        """[] when the person's own words are sent."""
+        return self._languages(REPLY_CHOICES) if self.vrchat else []
+
     def replies_translated(self) -> bool:
-        return self.vrchat and self.reply_translate and bool(self.reply_language)
+        return bool(self.reply_languages())
 
     def needs_translator(self) -> bool:
-        return self.caption_language != "en" or self.replies_translated()
+        return self.caption_languages() != ["en"] or self.replies_translated()
 
     @classmethod
     def load(cls, path: Path) -> "Settings":
@@ -80,12 +106,9 @@ class Settings:
                     continue
             setattr(settings, f.name, value)
         settings.font_size = min(max(settings.font_size, 14), 72)
-        if settings.caption_language not in CAPTION_LANGUAGES:
-            settings.caption_language = "en"
-        if settings.reply_language not in CAPTION_LANGUAGES:
-            settings.reply_language = ""
-        if settings.reply_second_language not in CAPTION_LANGUAGES:
-            settings.reply_second_language = "en"
+        for _, name in CAPTION_CHOICES + REPLY_CHOICES:
+            if getattr(settings, name) not in CAPTION_LANGUAGES:
+                setattr(settings, name, getattr(cls, name))  # the default
         if settings.model not in ("best", "fast"):
             settings.model = "best"
         if len(settings.geometry) not in (0, 4):

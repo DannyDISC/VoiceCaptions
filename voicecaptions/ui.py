@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 
 from . import __version__
 from .events import Caption, Reply, SoundEvent, Source
-from .settings import CAPTION_LANGUAGES, Settings
+from .settings import CAPTION_CHOICES, CAPTION_LANGUAGES, REPLY_CHOICES, Settings
 
 if TYPE_CHECKING:
     from .updater import UpdateStatus
@@ -59,6 +59,7 @@ BORDER = "#34415A"
 TEXT = "#FFFFFF"
 LIVE = "#9DB2D0"
 DIM = "#B3BFD2"
+SECOND = "#DCE5F2"    # the same words in a second language: calmer than the first one, but not dim as live words
 ACCENT = "#6CB4FF"
 ON_ACCENT = "#04111F"
 GOOD = "#4ADE80"
@@ -213,13 +214,14 @@ def _clean(text: str) -> str:
     return " ".join(text.split())
 
 
+def _names(codes: Sequence[str]) -> str:
+    return " + ".join(CAPTION_LANGUAGES[code] for code in codes)
+
+
 def _reply_choice(settings: Settings) -> str:
     """What happens to typed replies, in a few words."""
-    if not settings.replies_translated():
-        return "Translate: off"
-    second = settings.reply_second and settings.reply_second_language != settings.reply_language
-    return (f"To {CAPTION_LANGUAGES[settings.reply_language]}"
-            + (f" + {CAPTION_LANGUAGES[settings.reply_second_language]}" if second else ""))
+    codes = settings.reply_languages()
+    return f"To {_names(codes)}" if codes else "Translate: off"
 
 
 def _button(text: str, icon: str = "", primary: bool = False) -> QPushButton:
@@ -287,8 +289,12 @@ class _Line:
     top: float = 0.0
     height: float = 0.0
     layout: QTextLayout | None = field(default=None, repr=False)
-    notes: list[tuple[str, bool]] = field(default_factory=list)  # smaller lines under a reply; True for a problem
+    notes: list[tuple[str, str]] = field(default_factory=list)  # smaller lines under the text, each with its role
     small: list[tuple[QTextLayout, float]] = field(default_factory=list, repr=False)  # the notes and their places
+
+    def copied(self) -> str:
+        """The words in every language, without what the program says about them."""
+        return "\n".join([self.plain(), *(text for text, role in self.notes if role == "second")])
 
     def plain(self) -> str:
         times = f" ×{self.count}" if self.count > 1 else ""
@@ -301,6 +307,8 @@ class CaptionView(QAbstractScrollArea):
     MARGIN = 20
     GAP = 0.5   # space between lines, in font sizes
     DOCK = 68   # height of the strip with the big buttons
+    # "second": the same words in another language. "wait": what stands in that place before.
+    ROLES = {"second": SECOND, "wait": DIM, "note": DIM, "problem": WARN}
 
     def __init__(self) -> None:
         super().__init__()
@@ -360,27 +368,37 @@ class CaptionView(QAbstractScrollArea):
             self.font_px, self.show_language = font_px, show_language
             self._place(self._lines, fresh=True)
 
-    def show_caption(self, caption: Caption) -> None:
+    def show_caption(self, caption: Caption) -> bool:
+        """True when a sentence is finished with this text. A finished line can come again with its second language."""
         def same(key: Any, started: float) -> bool:
             # The ids may start again at 1 when the speech part is restarted.
             return key == caption.id and abs(started - caption.started) < SAME_START
 
-        if not caption.final and any(same(*closed) for closed in self._closed):
-            return  # a late guess for a sentence that is already finished
-        if caption.final:
+        finished = any(same(*closed) for closed in self._closed)
+        if not caption.final and finished:
+            return False  # a late guess for a sentence that is already finished
+        if caption.final and not finished:
             self._closed.append((caption.id, caption.started))
+        notes = [(_clean(words), role) for words, role in ((caption.second, "second"), (caption.second_note, "wait")) if words]
         text, tag = _clean(caption.text), _clean(caption.language)
         line = next((l for l in reversed(self._lines) if l.kind == "speech" and same(l.key, l.started)), None)
+        if finished and not line:  # cleared or very old: it does not come back, but "Undo clear" has the newest words
+            for line in self._cleared:
+                if line.kind == "speech" and same(line.key, line.started):
+                    line.text, line.notes, line.live = text, notes, False
+            return False
         if not text:
             if line and caption.final:
                 self._remove(line)
         elif line:
             line.text, line.tag, line.live, line.updated = text, tag, not caption.final, time.monotonic()
+            line.notes = notes
             self._place([line])
         else:
-            self._add(_Line("speech", caption.id, text, tag, live=not caption.final, started=caption.started))
+            self._add(_Line("speech", caption.id, text, tag, live=not caption.final, started=caption.started, notes=notes))
         if not caption.final:
             self._stale_timer.start()
+        return caption.final and not finished
 
     def show_sound(self, sound: SoundEvent, alert: bool) -> None:
         last = self._lines[-1] if self._lines else None
@@ -416,21 +434,21 @@ class CaptionView(QAbstractScrollArea):
         line.alert = not reply.delivered
         line.tag = ("Translating" if line.live else "You" if reply.delivered else "Partly sent" if reply.unsent
                     else "Not sent")
-        line.notes = []
+        line.notes = [(_clean(text), "second") for text in reply.more]
         if reply.unsent:
             line.notes.append((f"VRChat was turned off here. It got {reply.parts - reply.unsent} of {reply.parts} parts.",
-                               True))
+                               "problem"))
         if reply.failed and reply.delivered:
-            line.notes.append(("Not translated. Your own words were sent.", True))
-        if reply.second_failed and reply.delivered:
-            line.notes.append(("The second language did not work. Only the first one was sent.", True))
-        # With two languages the person's own words can be there already, as the first one or in the brackets.
-        if bare(sent) != typed and not bare(sent).startswith(f"{typed}(") and not bare(sent).endswith(f"({typed})"):
-            line.notes.append((f"You typed: \u2068{_clean(reply.typed)}\u2069", False))
+            line.notes.append(("The first language did not work. Your own words were sent in its place." if reply.more else
+                               "Not translated. Your own words were sent.", "problem"))
+        if reply.missing and reply.delivered and not (reply.failed and not reply.more):
+            line.notes.append((f"{' and '.join(reply.missing)} did not work. The rest was sent.", "problem"))
+        if typed not in map(bare, (sent, *reply.more)):  # one of the languages can be the person's own
+            line.notes.append((f"You typed: \u2068{_clean(reply.typed)}\u2069", "note"))
         if reply.meaning:
-            line.notes.append((f"It means: \u2068{_clean(reply.meaning)}\u2069", False))
+            line.notes.append((f"It means: \u2068{_clean(reply.meaning)}\u2069", "note"))
         if reply.delivered and reply.parts > 1:
-            line.notes.append((f"Sent in {reply.parts} parts", False))
+            line.notes.append((f"Sent in {reply.parts} parts", "note"))
 
     def clear(self) -> None:
         if not self._lines:
@@ -495,8 +513,9 @@ class CaptionView(QAbstractScrollArea):
     def _tag_font(self) -> QFont:
         return _font(min(max(self.font_px * 0.65, 15), 28))
 
-    def _note_font(self) -> QFont:
-        return _font(max(self.font_px * 0.68, min(self.font_px, 16)))
+    def _note_font(self, role: str = "note") -> QFont:
+        size = 0.8 if role in ("second", "wait") else 0.68
+        return _font(max(self.font_px * size, min(self.font_px, 16)))
 
     def _column(self) -> tuple[float, float, float]:
         """Width of the language column (0: tags go above the text), then left edge and width of the text."""
@@ -524,8 +543,8 @@ class CaptionView(QAbstractScrollArea):
             return
         line.layout, height = self._lay_out(line.text, font, width)
         line.small = []
-        for text, _ in line.notes:
-            layout, more = self._lay_out(text, self._note_font(), width)
+        for text, role in line.notes:
+            layout, more = self._lay_out(text, self._note_font(role), width)
             line.small.append((layout, height + 3))
             height += more + 3
         height += self._tag_height(line, gutter)
@@ -692,7 +711,7 @@ class CaptionView(QAbstractScrollArea):
 
     def _copy(self) -> None:
         if self._selected:
-            QGuiApplication.clipboard().setText(self._selected.plain().replace("\u2028", "\n"))
+            QGuiApplication.clipboard().setText(self._selected.copied().replace("\u2028", "\n"))
             self.copy.setText("Copied")
             self._place_buttons()
             self._deselect_timer.start(1500)
@@ -741,8 +760,8 @@ class CaptionView(QAbstractScrollArea):
         painter.setPen(QColor(color))
         if line.layout:
             line.layout.draw(painter, QPointF(left, y + above))
-        for (layout, place), (_, problem) in zip(line.small, line.notes):
-            painter.setPen(QColor(WARN if problem else DIM))
+        for (layout, place), (_, role) in zip(line.small, line.notes):
+            painter.setPen(QColor(you if role == "second" and line.kind == "you" else self.ROLES[role]))
             layout.draw(painter, QPointF(left, y + above + place))
 
     def _paint_sound(self, painter: QPainter, line: _Line, left: float, y: float, width: float) -> None:
@@ -1184,6 +1203,7 @@ class ReplyBar(QFrame):
             button.setMinimumHeight(TARGET + 4)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)  # a low window takes nothing from it
         self._translating = False
+        self._choice, self._limit = "Translate: off", CHAT_LIMIT
         self._rows = 0
         self._typing = False
         self._idle = QTimer(self, interval=5000, singleShot=True)
@@ -1201,10 +1221,12 @@ class ReplyBar(QFrame):
         QWidget.setTabOrder(self.edit, self.button)
         QWidget.setTabOrder(self.button, self.language)
 
-    def set_choice(self, choice: str, translating: bool) -> None:
-        """Show what happens to the words, such as "To Russian + English"."""
-        self._translating = translating
-        self.language.setText(choice.replace(" + ", "\n+ "))  # two rows, so that the longest names fit
+    def set_choice(self, choice: str, languages: int) -> None:
+        """Show what happens to the words, such as "To Russian + English + Korean"."""
+        self._translating = languages > 0
+        # The languages share one message, with a line break and brackets for each one after the first.
+        self._limit = (CHAT_LIMIT - 3 * (languages - 1)) // languages if languages else CHAT_LIMIT
+        self._choice = choice
         self.language.setAccessibleName(choice)
         self._arrange()
         self._changed()
@@ -1215,6 +1237,11 @@ class ReplyBar(QFrame):
             return QFontMetrics(_font(pixels)).horizontalAdvance(text)
 
         room, gap = self.width() - 22, self._box.horizontalSpacing()
+        first, *others = self._choice.split(" + ")
+        # Two rows, so that the longest names fit.
+        self.language.setText("\n+ ".join(filter(None, (first, " + ".join(others)))))
+        if len(others) > 1 and self.language.sizeHint().width() > room - gap - width("Send", 17) - 66:
+            self.language.setText(f"{first}\n+ {len(others)} languages")
         language, send = self.language.sizeHint().width(), width("Send to VRChat", 17) + 66  # icon, padding, border
         counter = width(self.BEFORE if self._translating else "Will be split", 16) + 4
         together = language + send + counter + 2 * gap
@@ -1246,11 +1273,11 @@ class ReplyBar(QFrame):
 
     def _changed(self) -> None:
         length = len(self._text().encode("utf-16-le", "surrogatepass")) // 2  # as VRChat counts: an emoji is two
-        over = length > CHAT_LIMIT
+        over = length > self._limit
         self._too_long = length > REPLY_LIMIT  # it would fill the chatbox for minutes
         # A translation can be shorter or longer than the words here.
         split = "" if not over else "May be split" if self._translating else "Will be split"
-        notes = [f"{length} / {CHAT_LIMIT}", self.BEFORE if self._translating else "",
+        notes = [f"{length} / {self._limit}", self.BEFORE if self._translating else "",
                  "Too long" if self._too_long else split]
         line = "  ·  ".join(filter(None, notes))
         room = self.width() - 22 - self.language.sizeHint().width() - self.button.sizeHint().width() - 24
@@ -1571,6 +1598,9 @@ class LanguagePage(Page):
         self._none.setVisible(not found)
 
 
+AGAIN = ". You chose this language above too, so it is shown once."
+
+
 class RepliesPage(Page):
     """In which languages the typed replies go to VRChat."""
 
@@ -1583,35 +1613,36 @@ class RepliesPage(Page):
         box = self.card("", "You type in your own language. VRChat shows your words in the language that you choose "
                             "here. If a translation does not work, your own words are sent. A translation can be "
                             "wrong. \"It means\" under your message shows what other people read.")
-        self.on = Row("switch", "Translate my replies")
-        self.first = Row("link", "Translate to")
-        self.second_on = Row("switch", "Also show a second language", "In brackets, so more people understand")
-        self.second = Row("link", "Second language")
-        for row in (self.on, self.first, self.second_on, self.second):
-            box.addWidget(row)
+        self.rows: list[tuple[Row, Row]] = []  # a switch and its language, as in REPLY_CHOICES
+        for (switch, language), (title, name, note) in zip(REPLY_CHOICES, (
+                ("Translate my replies", "Translate to", ""),
+                ("Also show a second language", "Second language", "In brackets, so more people understand"),
+                ("Also show a third language", "Third language", "Best for short messages, up to about 45 letters"))):
+            on, link = Row("switch", title, note), Row("link", name)
+            on.clicked.connect(lambda value, switch=switch: self.changed.emit(switch, value))
+            link.clicked.connect(lambda _=False, language=language: self.pick.emit(language))
+            self.rows.append((on, link))
+            box.addWidget(on)
+            box.addWidget(link)
+        (self.on, self.first), (self.second_on, self.second), (self.third_on, self.third) = self.rows
         self.translator = Row("link", "Translator", warning=True)
         self.translator_box = self.card("")
         self.translator_box.addWidget(self.translator)
         self.set_translator("")
-        self.on.clicked.connect(lambda on: self.changed.emit("reply_translate", on))
-        self.second_on.clicked.connect(lambda on: self.changed.emit("reply_second", on))
-        self.first.clicked.connect(lambda: self.pick.emit("reply_language"))
-        self.second.clicked.connect(lambda: self.pick.emit("reply_second_language"))
         self.translator.clicked.connect(self.open_translator)
         self.finish()
 
     def refresh(self, settings: Settings) -> None:
-        language, second = settings.reply_language, settings.reply_second_language
-        on = settings.reply_translate and bool(language)  # without a language it counts as off, so it says so
-        self.on.setChecked(on)
-        self.second_on.setChecked(settings.reply_second)
-        self.first.set_note(CAPTION_LANGUAGES.get(language, "Not chosen yet"))
-        same = settings.reply_second and second == language
-        self.second.set_note(CAPTION_LANGUAGES[second] + (". This is the first language too, so it is shown once."
-                                                          if same else ""))
-        self.first.setEnabled(on)
-        self.second_on.setEnabled(on)
-        self.second.setEnabled(on and settings.reply_second)
+        above, before = True, set()  # whether the choice above is on, and the languages of all choices above
+        for (switch, name), (on, link) in zip(REPLY_CHOICES, self.rows):
+            code = getattr(settings, name)
+            wanted = getattr(settings, switch) and bool(code)  # without a language it counts as off, so it says so
+            on.setChecked(wanted)
+            on.setEnabled(above)
+            above = above and wanted
+            link.setEnabled(above)
+            link.set_note(CAPTION_LANGUAGES.get(code, "Not chosen yet") + (AGAIN if wanted and code in before else ""))
+            before.add(code)
 
     def set_translator(self, notice: str) -> None:
         """Why the replies are not translated now, or "" when all is well."""
@@ -1795,7 +1826,7 @@ class SettingsPage(Page):
     changed = Signal(str, object)  # name of the setting, new value
     open_sources = Signal()
     open_languages = Signal()
-    open_caption_languages = Signal()
+    open_caption_languages = Signal(str)  # name of the setting
     open_replies = Signal()
     check = Signal()               # look for a new version now
 
@@ -1818,8 +1849,12 @@ class SettingsPage(Page):
 
         box = self.card("Captions")
         self.caption_language = Row("link", "Caption language")
-        self.caption_language.clicked.connect(self.open_caption_languages)
+        self.caption_language.clicked.connect(lambda: self.open_caption_languages.emit("caption_language"))
         box.addWidget(self.caption_language)
+        self._switch(box, "caption_second", "Also show a second language", "Under each finished line, a little smaller")
+        self.second = Row("link", "Second language")
+        self.second.clicked.connect(lambda: self.open_caption_languages.emit("caption_second_language"))
+        box.addWidget(self.second)
         self._switch(box, "live", "Show words while people talk")
 
         box = self.card("Translator", "Captions and replies in other languages need one download of 1.38 GB. It uses "
@@ -1957,8 +1992,11 @@ class SettingsPage(Page):
 
     def refresh(self) -> None:
         """Switches that do nothing at the moment are dimmed."""
-        language = CAPTION_LANGUAGES[self._settings.caption_language]
-        self.caption_language.set_note(language)
+        s, codes = self._settings, self._settings.caption_languages()
+        self.caption_language.set_note(CAPTION_LANGUAGES[s.caption_language])
+        same = s.caption_second and s.caption_second_language == s.caption_language
+        self.second.set_note(CAPTION_LANGUAGES[s.caption_second_language] + AGAIN * same)
+        self.second.setEnabled(s.caption_second)
         live = "Dim words can still change." if self._settings.caption_language == "en" else "Dim words stay in English."
         self.switches["live"].set_note(live + " White words are done. (?) means the words may be wrong.")
         for name in ("vrchat_captions", "vrchat_sounds"):
@@ -1967,8 +2005,12 @@ class SettingsPage(Page):
         self.replies.set_note("Off" if choice.endswith("off") else choice)
         self.replies.setEnabled(self._settings.vrchat)
         warning = self.PUBLIC
-        if self._settings.caption_language != "en":
-            warning += f" Sends {language}. If translation fails, English stays out of the chatbox."
+        if codes != ["en"]:
+            warning += f" Sends {_names(codes).replace(' + ', ' and ')}."
+            if len(codes) > 1:
+                warning += f" When it is too much for one message, only {CAPTION_LANGUAGES[codes[0]]}."
+            if "en" not in codes:
+                warning += " If translation fails, English stays out of the chatbox."
         if self._settings.source != "app:VRChat.exe":
             warning += " Also words from Discord calls and videos! To stop that, choose VRChat under What to listen to."
         self.switches["vrchat_captions"].set_note(warning)
@@ -2054,16 +2096,18 @@ class CaptionWindow(QWidget):
         self.settings_page = SettingsPage(settings, categories)
         self.source_page = SourcePage(list_sources)
         self.language_page = LanguagePage(languages)
-        self.caption_language_page = LanguagePage(CAPTION_LANGUAGES, "Caption language", first="en",
-                                                  note="No extra files needed")
+        self.caption_language_pages = {
+            name: LanguagePage(CAPTION_LANGUAGES, title, first="en", note="No extra files needed")
+            for (_, name), title in zip(CAPTION_CHOICES, ("Caption language", "Second language"))}
+        self.caption_language_page = self.caption_language_pages["caption_language"]
         self.replies_page = RepliesPage()
         self.reply_language_pages = {
-            "reply_language": LanguagePage(CAPTION_LANGUAGES, "Translate to", first="en", note=""),
-            "reply_second_language": LanguagePage(CAPTION_LANGUAGES, "Second language", first="en", note="")}
+            name: LanguagePage(CAPTION_LANGUAGES, title, first="en", note="")
+            for (_, name), title in zip(REPLY_CHOICES, ("Translate to", "Second language", "Third language"))}
         self.notes_page = NotesPage()
         self.pages = QStackedWidget(self)
-        for page in (main, self.settings_page, self.source_page, self.language_page, self.caption_language_page,
-                     self.replies_page, *self.reply_language_pages.values(), self.notes_page):
+        for page in (main, self.settings_page, self.source_page, self.language_page,
+                     *self.caption_language_pages.values(), self.replies_page, *self.reply_language_pages.values(), self.notes_page):
             self.pages.addWidget(page)
         self._main = main
         outer = QVBoxLayout(self)
@@ -2079,7 +2123,7 @@ class CaptionWindow(QWidget):
         self.reply.language.clicked.connect(lambda: self._open_over(self.replies_page))
         self.reply.arranged.connect(self._fit_bars)
         self.settings_page.back.connect(self._close_settings)
-        self.settings_page.changed.connect(self._change)
+        self.settings_page.changed.connect(self._change_setting)
         self.settings_page.open_sources.connect(self._open_sources)
         self.settings_page.open_languages.connect(self._open_languages)
         self.settings_page.open_caption_languages.connect(self._open_caption_languages)
@@ -2098,8 +2142,9 @@ class CaptionWindow(QWidget):
             panel.pressed.connect(self._update_pressed)
         self.source_page.picked.connect(lambda source: self._picked("source", source))
         self.language_page.picked.connect(lambda code: self._picked("language", code))
-        self.caption_language_page.picked.connect(lambda code: self._picked("caption_language", code))
-        for page in (self.source_page, self.language_page, self.caption_language_page):
+        for name, page in self.caption_language_pages.items():
+            page.picked.connect(lambda code, name=name: self._picked(name, code))
+        for page in (self.source_page, self.language_page, *self.caption_language_pages.values()):
             page.back.connect(lambda: self.pages.setCurrentWidget(self.settings_page))
 
         self._restore_geometry()
@@ -2110,8 +2155,7 @@ class CaptionWindow(QWidget):
     # ---- called by the program, always on the Qt thread
 
     def show_caption(self, caption: Caption) -> None:
-        self.view.show_caption(caption)
-        if caption.final:
+        if self.view.show_caption(caption):
             self.settings_page.delays.append(caption.delay)
 
     def show_sound(self, sound: SoundEvent) -> None:
@@ -2160,21 +2204,24 @@ class CaptionWindow(QWidget):
         """Keep file details in Settings, and always say what happens without the translator."""
         state, message = self._translation
         replies = self.settings.replies_translated()
-        captions = self.settings.caption_language != "en"
-        effects = [effect for effect, on in (("Showing English for now.", captions),
+        spoken = self.settings.caption_languages()
+        captions = spoken != ["en"]
+        effects = [effect for effect, on in (("Showing only English for now." if spoken[0] == "en" else
+                                              "Showing English for now.", captions),
                                              ("Your own words are sent for now.", replies)) if on]
         # One translator does every language, so with replies the language says nothing about the files.
-        name = "The translator" if replies else CAPTION_LANGUAGES[self.settings.caption_language]
-        inside = "the translator" if replies else name
+        single = next(iter(code for code in spoken if code != "en"), "en") if len(set(spoken) - {"en"}) < 2 else ""
+        name = "The translator" if replies or not single else CAPTION_LANGUAGES[single]
+        inside = "the translator" if replies or not single else name
         notice = ""
         if not effects or state == "off":
             state, message = "off", ""
         elif state == "ready":
-            message = message or (f"{name} is ready." if replies else f"{name} captions are ready.")
+            message = message or (f"{name} is ready." if replies or not single else f"{name} captions are ready.")
         else:
             short = {
                 "checking": f"Checking files for {inside}.",
-                "waiting": f"Starting {inside}." if replies else f"Starting {name} captions.",
+                "waiting": f"Starting {inside}." if replies or not single else f"Starting {name} captions.",
                 "downloading": f"Downloading files for {inside}.",
                 "missing": f"{name} needs files. Open Settings.",
                 "error": f"{name} is unavailable. Open Settings.",
@@ -2257,8 +2304,23 @@ class CaptionWindow(QWidget):
 
     def _change_replies(self, name: str, value: object) -> None:
         self._change(name, value)
-        if name == "reply_translate" and value and not self.settings.reply_language:
-            self._pick_reply_language("reply_language")
+        if language := self._to_choose(REPLY_CHOICES, name, value):
+            self._pick_reply_language(language)
+
+    def _to_choose(self, choices: tuple, name: str, value: object) -> str:
+        """The person turned a language on that says nothing new yet: the setting that needs a choice, or ""."""
+        before: list[str] = [""]
+        for switch, language in choices:
+            code = getattr(self.settings, language)
+            if switch == name and value and code in before:
+                return language
+            before.append(code)
+        return ""
+
+    def _change_setting(self, name: str, value: object) -> None:
+        self._change(name, value)
+        if language := self._to_choose(CAPTION_CHOICES, name, value):
+            self._open_caption_languages(language)
 
     def _pick_reply_language(self, name: str) -> None:
         page = self.reply_language_pages[name]
@@ -2461,9 +2523,9 @@ class CaptionWindow(QWidget):
         self.language_page.open(self.settings.language)
         self.pages.setCurrentWidget(self.language_page)
 
-    def _open_caption_languages(self) -> None:
-        self.pages.setCurrentWidget(self.caption_language_page)
-        self.caption_language_page.open(self.settings.caption_language)
+    def _open_caption_languages(self, name: str) -> None:
+        self.pages.setCurrentWidget(self.caption_language_pages[name])
+        self.caption_language_pages[name].open(getattr(self.settings, name))
 
     def _picked(self, name: str, value: str) -> None:
         self.pages.setCurrentWidget(self.settings_page)
@@ -2487,7 +2549,7 @@ class CaptionWindow(QWidget):
     def _apply(self) -> None:
         self.view.set_style(self.settings.font_size, self.settings.show_language)
         self.reply.setVisible(self.settings.vrchat)
-        self.reply.set_choice(_reply_choice(self.settings), self.settings.replies_translated())
+        self.reply.set_choice(_reply_choice(self.settings), len(self.settings.reply_languages()))
         self.replies_page.refresh(self.settings)
         self._show_links()
         self._keep_on_top(self.settings.on_top)

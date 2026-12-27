@@ -103,7 +103,7 @@ class XSOverlayNotifier:
         self._port = port
         self._status = ""
         self._waiting: deque[tuple[float, str, str, float]] = deque(maxlen=MAX_WAITING)
-        self._words: deque[tuple[float, str, str]] = deque()  # time, language, text
+        self._words: deque[tuple[float, str, str, str]] = deque()  # time, language, text, in a second language
         self._words_lost = False
         self._connected = False
         self._running = True
@@ -119,15 +119,16 @@ class XSOverlayNotifier:
                 self._waiting.append((time.monotonic(), title, text, seconds))
                 self._wake.notify()
 
-    def caption(self, language: str, text: str) -> None:
-        """Show someone's words. Words that must wait are joined into one pop-up, so that none are lost."""
+    def caption(self, language: str, text: str, second: str = "") -> None:
+        """Show someone's words. Words that must wait are joined into one pop-up, so that none are lost.
+        The second language only shows while nothing waits."""
         with self._wake:
             if not self._connected:
                 return
-            self._words.append((time.monotonic(), language, text))
+            self._words.append((time.monotonic(), language, text, second))
             # Room stays for the sounds that may wait too.
             while (len(self._words) > 1 and
-                   _count_lines("\n".join(words for _, _, words in self._words)) > MAX_LINES - MAX_WAITING):
+                   _count_lines("\n".join(words for _, _, words, _ in self._words)) > MAX_LINES - MAX_WAITING):
                 self._words.popleft()
                 self._words_lost = True
             self._wake.notify()
@@ -145,14 +146,18 @@ class XSOverlayNotifier:
             self._waiting.popleft()
         if not self._words:
             return self._waiting.popleft()[1:] if self._waiting else None
-        lines = ([(at, text) for at, _, text in self._words]
+        lines = ([(at, text) for at, _, text, _ in self._words]
                  + [(at, title) for at, title, _, _ in self._waiting])
         text = ("… " if self._words_lost else "") + "\n".join(line for _, line in sorted(lines, key=lambda line: line[0]))
-        title = ", ".join(dict.fromkeys(language for _, language, _ in self._words))
+        title = ", ".join(dict.fromkeys(language for _, language, _, _ in self._words))
+        second = self._words[0][3] if len(lines) == 1 else ""
+        seconds = 1.5 + max(len(text), len(second)) / READING_SPEED  # a person reads one of them
+        if second and _count_lines(f"{text}\n{second}") <= MAX_LINES:
+            text += "\n" + second
         self._words.clear()
         self._waiting.clear()
         self._words_lost = False
-        return title, text, min(max(1.5 + len(text) / READING_SPEED, MIN_READING), MAX_READING)
+        return title, text, min(max(seconds, MIN_READING), MAX_READING)
 
     def stop(self) -> None:
         with self._wake:

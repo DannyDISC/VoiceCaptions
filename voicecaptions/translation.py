@@ -39,7 +39,9 @@ class _Lane(NamedTuple):
 # The words are already on the screen while they wait, so a slow graphics card gets time to finish.
 _LANES = {
     "reply": _Lane(8, 6.0),         # what the person typed: someone waits for it
+    "reply+": _Lane(16, 6.0),       # the same in the other languages
     "caption": _Lane(4, 5.0),
+    "caption+": _Lane(4, 8.0, True),  # a finished line in the second language: never before the first one of any line
     "check": _Lane(2, 10.0, True),  # a sent reply, translated back
 }
 
@@ -50,6 +52,7 @@ class _Request(NamedTuple):
     language: str
     done: Callable[[str | None], None]
     kind: str
+    lane: str
 
 
 _ANSWER_SECONDS = 8.0
@@ -287,6 +290,11 @@ def _restore(source: str, prepared: str, tags: list[str], code: str, answer: dic
     return out
 
 
+def without_source(source: str, result: str) -> str:
+    """The translation without the English line that _restore added to it."""
+    return result.removesuffix("  [" + source + "]") if _STRONG.search(source) else result
+
+
 def public_translation(source: str, result: str) -> str:
     """Do not send a second full copy of the English line to the public chatbox."""
     suffix = "  [" + source + "]"
@@ -338,13 +346,16 @@ class Translator:
     def ready(self) -> bool:
         return self._ready and not self._stop.is_set()
 
-    def submit(self, text: str, language: str, done: Callable[[str | None], None], kind: str = "caption") -> bool:
+    def submit(self, text: str, language: str, done: Callable[[str | None], None], kind: str = "caption",
+               extra: bool = False) -> bool:
         """Never block the speech thread. Each accepted text has exactly one callback, perhaps at once.
 
+        `extra`: a text that already goes to its first language, so this one waits for the others.
         False means that the text was not accepted. Then there is no callback.
         """
+        name = kind + "+" * extra
         if (not text.strip() or len(text) > 1200 or _MARKER.search(text) or language not in CAPTION_LANGUAGES
-                or kind not in _LANES or self._stop.is_set()):
+                or name not in _LANES or self._stop.is_set()):
             return False
         if kind != "caption" and not any(map(str.isalpha, _FACE.sub("", text))):
             self._complete(done, text)  # only emoji, numbers or a smile: the same in every language
@@ -353,12 +364,12 @@ class Translator:
         with self._wake:
             if not self.ready:
                 return False
-            lane, rule = self._lanes[kind], _LANES[kind]
+            lane, rule = self._lanes[name], _LANES[name]
             if len(lane) >= rule.size:
                 if not rule.drops:
                     return False
                 dropped = lane.popleft()
-            lane.append(_Request(time.monotonic(), text, language, done, kind))
+            lane.append(_Request(time.monotonic(), text, language, done, kind, name))
             self._wake.notify()
         if dropped:
             self._complete(dropped.done, None)
@@ -540,7 +551,7 @@ class Translator:
                 continue
             result = None
             try:
-                if time.monotonic() - request.since <= _LANES[request.kind].wait:
+                if time.monotonic() - request.since <= _LANES[request.lane].wait:
                     result = self._translate(request.text, request.language, request.kind)
                     bad = 0
             except Exception as error:

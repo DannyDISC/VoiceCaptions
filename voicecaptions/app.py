@@ -28,7 +28,7 @@ from .languages import CAPTION_LANGUAGES
 from .settings import Settings
 from .sounds import CATEGORIES, SoundDetector
 from .speech import LANGUAGES, MISSED, UNCLEAR, UNSURE, SpeechEngine, SpeechPipeline
-from .translation import Translator, public_translation, same_language
+from .translation import Translator, public_translation, same_language, without_source
 from .ui import CaptionWindow
 from .updater import Updater, UpdateStatus, mark_started
 from .vrchat import VRChatChatbox, compose, is_listening
@@ -50,6 +50,7 @@ WORDS_NOT_SENT = (
 NOT_SAVED = "Your settings cannot be saved in this folder. Move the whole folder to another place."
 NOT_UPDATED = "The update could not start. Your version did not change. Please open Voice Captions again."
 
+SECOND_SECONDS = 2.0  # VRChat and XSOverlay wait this long for the second caption language. The window does not wait
 REPLY_SECONDS = 7.0   # a typed reply waits this long for its translation, then the person's own words are sent
 
 LOOK_AFTER = 10_000     # milliseconds after the start: look for a new version, when the busy start is over
@@ -69,17 +70,44 @@ class Bridge(QObject):
     update = Signal(object)
 
 
-class _Typed:
-    """Words that the person typed and that did not leave yet. No repr: they must never reach the log."""
+class _Words:
+    """A text that waits for its translations. No repr: it must never reach the log."""
 
-    def __init__(self, id: int, text: str, language: str, second: str) -> None:
-        self.id, self.text = id, text
-        self.language, self.second = language, second  # codes, "" = no translation
-        self.answers: dict[str, str | None] = {}       # code: translation, None when it did not work
+    def __init__(self, text: str, codes: list[str]) -> None:
+        self.text, self.codes = text, codes       # the first language is the important one
+        self.answers: dict[str, str | None] = {}  # code: translation, None when it did not work
         self.timer: threading.Timer | None = None
+
+    def complete(self) -> bool:
+        return all(code in self.answers for code in self.codes)
+
+    def wait(self, seconds: float, late) -> None:
+        self.timer = threading.Timer(seconds, late, (self,))
+        self.timer.daemon = True
+        self.timer.start()
+
+
+class _Typed(_Words):
+    """Words that the person typed and that did not leave yet."""
+
+    def __init__(self, id: int, text: str, codes: list[str]) -> None:
+        super().__init__(text, codes)
+        self.id = id
         self.messages: list[str] = []
-        self.main = ""                                 # the translation, "" when the person's own words are sent
-        self.news: Reply | None = None                 # set when it is decided what to send
+        self.main = ""                 # the translation, "" when the person's own words are sent
+        self.news: Reply | None = None  # set when it is decided what to send
+
+
+class _Spoken(_Words):
+    """A finished line of someone else, on its way to VRChat and XSOverlay."""
+
+    def __init__(self, caption: Caption, text: str, codes: list[str], sharing: int) -> None:
+        super().__init__(text, codes)
+        self.caption, self.sharing = caption, sharing
+        self.started = time.monotonic()
+        self.shown: Caption | None = None  # what the window has
+        self.decided = False
+        self.showing = threading.Lock()    # the newest state must reach the window last
 
 
 class Controller:
@@ -101,6 +129,8 @@ class Controller:
         self._translation_id = 0
         self._translation_status = ("off", "")
         self._sharing_id = 0
+        self._spoken_lock = threading.Lock()       # as _reply_lock: nothing waits while it is held
+        self._spoken: deque[_Spoken] = deque()     # in the order in which people spoke
         self._detector: SoundDetector | None = None
         self._chatbox: VRChatChatbox | None = None
         self._xsoverlay: XSOverlayNotifier | None = None
@@ -132,8 +162,8 @@ class Controller:
         """Use new settings, restarting only the parts that changed."""
         old, new = self.settings, copy.deepcopy(settings)
         if (old.vrchat, old.vrchat_captions, old.vrchat_host, old.vrchat_port, old.xs_captions,
-            old.caption_language, old.source) != (new.vrchat, new.vrchat_captions, new.vrchat_host, new.vrchat_port,
-                                       new.xs_captions, new.caption_language, new.source):
+            old.caption_languages(), old.source) != (new.vrchat, new.vrchat_captions, new.vrchat_host, new.vrchat_port,
+                                       new.xs_captions, new.caption_languages(), new.source):
             self._sharing_id += 1  # a delayed translation must not outlive permission to share
         new_chatbox = (new.vrchat, new.vrchat_host, new.vrchat_port) != (old.vrchat, old.vrchat_host, old.vrchat_port)
         dropped: list[_Typed] = []
@@ -161,14 +191,14 @@ class Controller:
         needed = new.needs_translator()
         if needed != old.needs_translator() or (needed and new.safe_graphics != old.safe_graphics):
             self._restart_translator()
-        elif needed and (new.caption_language, new.replies_translated(), new.reply_language) != (
-            old.caption_language, old.replies_translated(), old.reply_language
+        elif needed and (new.caption_languages(), new.reply_languages()) != (
+            old.caption_languages(), old.reply_languages()
         ):
             # The same translator goes on, but the window tells its state for each language again.
             self.bridge.status.emit("translation", *self._translation_status)
         if (new.vrchat_captions, new.vrchat_sounds) != (old.vrchat_captions, old.vrchat_sounds):
             self._warn_at = 0.0
-        changed_input = old.caption_language != new.caption_language or old.source != new.source
+        changed_input = old.caption_languages() != new.caption_languages() or old.source != new.source
         if self._xsoverlay and old.xs_captions and (not new.xs_captions or changed_input):
             self._xsoverlay.forget_captions()
         if new_chatbox:
@@ -356,51 +386,107 @@ class Controller:
     # Results out (worker threads)
 
     def _on_caption(self, caption: Caption) -> None:
-        settings, translator = self.settings, self._translator
-        if not caption.final or settings.caption_language == "en":
-            self._deliver(caption)
-            return
+        codes = self.settings.caption_languages()
         text = caption.text.replace(MISSED, "").replace(UNCLEAR, "").strip().removesuffix(UNSURE)
-        if not text or translator is None:
-            self._deliver(caption, share_vr=False)
+        coming = "…" if len(codes) > 1 else ""  # keeps the place of the second language, so that nothing jumps
+        if not caption.final:
+            self.bridge.caption.emit(replace(caption, second_note=coming) if coming else caption)
             return
-
-        started = time.monotonic()
-        sharing = self._sharing_id
-        # Make a final English line available immediately while we wait, without sending it twice.
-        if settings.live:
-            self.bridge.caption.emit(replace(caption, final=False))
-
-        def done(result: str | None) -> None:
-            if self._closing:
-                return
-            if settings.caption_language != self.settings.caption_language or translator is not self._translator:
-                result = None
-            final = caption.text.replace(text, result, 1) if result else caption.text
-            # Keep the extra original sentence for the local reader. In public retain only
-            # the literal strong words next to their translation, never the entire English copy.
-            public = public_translation(text, result) if result else None
-            self._deliver(replace(caption, text=final, delay=caption.delay + time.monotonic() - started),
-                          share_vr=bool(result), sharing=sharing,
-                          public=caption.text.replace(text, public, 1) if public else None)
-
-        if not translator.submit(text, settings.caption_language, done, "caption"):
-            done(None)
-
-    def _deliver(self, caption: Caption, *, share_vr: bool = True, sharing: int | None = None,
-                 public: str | None = None) -> None:
-        self.bridge.caption.emit(caption)
-        # The two private status notes stay out of both outputs.
-        text = caption.text.replace(MISSED, "").replace(UNCLEAR, "").strip()
-        if self._closing or not caption.final or not text or (sharing is not None and sharing != self._sharing_id):
+        if not text:
+            self.bridge.caption.emit(caption)
             return
-        chatbox, xsoverlay, s = self._chatbox, self._xsoverlay, self.settings
-        if share_vr and chatbox is not None and s.vrchat and s.vrchat_captions:
-            message = public.replace(MISSED, "").replace(UNCLEAR, "").strip() if public else text
-            chatbox.caption(message)
+        line, translator = _Spoken(caption, text, codes, self._sharing_id), self._translator
+        if "en" in codes:
+            line.answers["en"] = text
+        with self._spoken_lock:
+            self._spoken.append(line)
+        self._show(line)
+        if codes[0] != "en" and self.settings.live:
+            # Make a final English line available immediately while we wait, without sending it twice.
+            self.bridge.caption.emit(replace(caption, final=False, second_note=coming))
+        for place, code in enumerate(codes):
+            if code == "en":
+                continue
+            done = partial(self._on_words, line, code, translator)
+            if translator is None or not translator.submit(text, code, done, "caption", place > 0):
+                done(None)
+        self._share(line)
+
+    def _on_words(self, line: _Spoken, code: str, translator: Translator | None, result: str | None) -> None:
+        """One translation of a finished line is there, or did not work (any thread)."""
+        if self._closing:
+            return
+        if translator is not self._translator or line.codes != self.settings.caption_languages():
+            result = None
+        line.answers[code] = result
+        self._show(line)
+        self._share(line)
+
+    def _show(self, line: _Spoken) -> None:
+        """Tell the window. When the first language did not work, it shows the English words."""
+        with line.showing:
+            if line.codes[0] in line.answers:
+                self._show_now(line)
+
+    def _show_now(self, line: _Spoken) -> None:
+        caption, (first, *others) = line.caption, line.codes
+        main = line.answers[first] or line.text
+        shown = replace(caption, text=caption.text.replace(line.text, main, 1),
+                        delay=line.shown.delay if line.shown else caption.delay + time.monotonic() - line.started)
+        for code in others:
+            second = line.answers.get(code)
+            if code not in line.answers:
+                shown = replace(shown, second_note="…")
+            elif second:
+                second = without_source(line.text, second)   # the first one has it, or is English itself
+                shown = replace(shown, second="" if second.casefold() == main.casefold() else second)
+            elif code in self.settings.caption_languages() and self._translator and self._translator.ready:
+                shown = replace(shown, second_note=f"{CAPTION_LANGUAGES[code]}: not translated")
+        if shown != line.shown:
+            line.shown = shown
+            self.bridge.caption.emit(shown)
+
+    def _share(self, line: _Spoken) -> None:
+        """VRChat and XSOverlay cannot change a text later, so they get both languages at once, or the first one alone."""
+        if line.complete():
+            if line.timer:
+                line.timer.cancel()
+            line.decided = True
+        elif line.codes[0] in line.answers and line.timer is None:
+            line.wait(SECOND_SECONDS, self._second_is_late)
+        self._share_lines()
+
+    def _second_is_late(self, line: _Spoken) -> None:
+        line.decided = True
+        self._share_lines()
+
+    def _share_lines(self) -> None:
+        """Give away the lines that are decided, but never one before an older one."""
+        check = False
+        with self._spoken_lock:
+            while self._spoken and self._spoken[0].decided:
+                line = self._spoken.popleft()
+                chatbox, xsoverlay, s = self._chatbox, self._xsoverlay, self.settings
+                if self._closing or line.sharing != self._sharing_id:
+                    continue
+
+                def bare(words: str) -> str:   # the two private status notes stay out of both outputs
+                    return line.caption.text.replace(line.text, words, 1).replace(MISSED, "").replace(UNCLEAR, "").strip()
+
+                # Only the chosen languages are public. In public retain only the literal strong words next to
+                # their translation, never the entire English copy.
+                words = list(filter(None, map(line.answers.get, line.codes)))
+                public = [public_translation(line.text, words[0]) for _ in words[:1]]
+                public += [without_source(line.text, text) for text in words[1:]]
+                public = list({words.casefold(): words for words in reversed(public)}.values())[::-1]
+                if public and chatbox is not None and s.vrchat and s.vrchat_captions:
+                    chatbox.caption(bare(public[0]), *public[1:])
+                    check = True
+                if xsoverlay is not None and s.xs_captions:
+                    xsoverlay.caption(line.caption.language or "Someone", bare(line.answers[line.codes[0]] or line.text),
+                                      *filter(None, [line.shown.second]))
+        if check:
             self._check_vrchat()
-        if xsoverlay is not None and s.xs_captions:
-            xsoverlay.caption(caption.language or "Someone", text)
 
     def _on_sound(self, event: SoundEvent) -> None:
         self.bridge.sound.emit(event)
@@ -429,42 +515,34 @@ class Controller:
         if not s.vrchat:
             self.bridge.reply.emit(Reply(id, text, text, delivered=False))
             return
-        language = s.reply_language if s.replies_translated() else ""
-        second = s.reply_second_language if language and s.reply_second else ""
-        reply = _Typed(id, text, language, second if second != language else "")
-        if language:
+        codes = s.reply_languages()
+        reply = _Typed(id, text, codes)
+        if codes:
             self.bridge.reply.emit(Reply(id, text))  # first: another thread can have the next news at any moment
         with self._reply_lock:
             self._replies.append(reply)
-            if not language:
+            if not codes:
                 self._decide(reply)
-        if not language:
+        if not codes:
             self._send_replies()
             return
-        reply.timer = threading.Timer(REPLY_SECONDS, self._time_is_over, (reply,))
-        reply.timer.daemon = True
-        reply.timer.start()
+        reply.wait(REPLY_SECONDS, self._time_is_over)
         translator = self._translator
-        for code in filter(None, (reply.language, reply.second)):
-            if reply.news is not None:
-                break  # it already failed
+        for place, code in enumerate(codes):
             answer = partial(self._on_answer, reply, code)
-            if translator is None or not translator.submit(text, code, answer, "reply"):
+            if translator is None or not translator.submit(text, code, answer, "reply", place > 0):
                 answer(None)
 
     def _on_answer(self, reply: _Typed, code: str, text: str | None) -> None:
         """One translation of a reply is there, or did not work (any thread)."""
-        if text and same_language(reply.text, text, code == reply.second):
+        if text and same_language(reply.text, text, code != reply.codes[0]):
             text = reply.text
         with self._reply_lock:
             if reply.news is not None:
                 return  # too late
-            answers = reply.answers
-            answers[code] = text
-            if reply.language not in answers:
+            reply.answers[code] = text
+            if not reply.complete():
                 return
-            if answers[reply.language] and reply.second and reply.second not in answers:
-                return  # it still comes. When the first language failed, nobody needs it
             self._decide(reply)
         self._send_replies()
 
@@ -479,18 +557,19 @@ class Controller:
         """Choose the words for VRChat from the answers that are there. Called once, with the lock held."""
         if reply.timer:
             reply.timer.cancel()
-        main, second = (reply.answers.get(code) or "" for code in (reply.language, reply.second))
-        failed = bool(reply.language) and not main
-        if failed or second.casefold() == main.casefold():
-            second = ""
-        if main != reply.text:
-            reply.main = main
-        reply.messages = compose(main or reply.text, second)
+        words = [reply.answers.get(code) or "" for code in reply.codes]
+        missing = tuple(CAPTION_LANGUAGES[code] for code, text in zip(reply.codes[1:], words[1:]) if not text)
+        failed = bool(words) and not words[0]
+        if words and words[0] != reply.text:
+            reply.main = words[0]
+        sent = [reply.main or reply.text]  # the person's own words take the place of a first language that failed
+        for text in words[1:]:
+            if text and text.casefold() not in map(str.casefold, sent):
+                sent.append(text)
+        reply.messages = compose(*sent)
         reply.news = Reply(
-            reply.id, reply.text, "\n".join(reply.messages) if reply.main or second else reply.text,
-            CAPTION_LANGUAGES[reply.language] if reply.main else "", failed,
-            second_failed=bool(reply.second) and not failed and not reply.answers.get(reply.second),
-            parts=len(reply.messages) or 1,
+            reply.id, reply.text, sent[0], CAPTION_LANGUAGES[reply.codes[0]] if reply.main else "", failed,
+            more=tuple(sent[1:]), missing=missing, parts=len(reply.messages) or 1,
         )
 
     def _send_replies(self) -> None:
@@ -520,7 +599,7 @@ class Controller:
         self._tell_window(reply, news)
 
         translator = self._translator
-        if not (sent and reply.main) or translator is None or s.caption_language == reply.language:
+        if not (sent and reply.main) or translator is None or s.caption_language == reply.codes[0]:
             return
 
         def done(meaning: str | None) -> None:

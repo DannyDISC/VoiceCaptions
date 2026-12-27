@@ -298,7 +298,7 @@ class FakeTranslator:
     def __init__(self) -> None:
         self.accepts, self.asked = True, []
 
-    def submit(self, text, language, done, kind="caption") -> bool:
+    def submit(self, text, language, done, kind="caption", extra=False) -> bool:
         if self.accepts:
             self.asked.append((text, language, done, kind))
         return self.accepts
@@ -460,7 +460,7 @@ class RepliesTest(unittest.TestCase):
         self.assertEqual(self.sent, [["Привет"]])
 
     def test_an_answer_that_comes_at_once_is_fine(self) -> None:
-        def submit(text, language, done, kind="caption"):
+        def submit(text, language, done, kind="caption", extra=False):
             done(text)
             return True
 

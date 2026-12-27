@@ -34,6 +34,8 @@ class Caption:
     started: float  # time.time() when the person started to speak
     seconds: float  # length of the speech
     delay: float    # seconds from the end of the speech to this text being ready
+    second: str = ""       # the same words in the second caption language. It can come later, with the same id
+    second_note: str = ""  # what stands in its place: "…" while it comes, or that it did not work
 
 
 @dataclass(frozen=True)
@@ -53,11 +55,12 @@ class Reply:
 
     id: int
     typed: str
-    sent: str = ""          # exactly what went to VRChat; "" while the translator works
+    sent: str = ""          # the words that went to VRChat, in the first language; "" while the translator works
     language: str = ""      # English name of the language of `sent`; "" when it is the person's own words
     failed: bool = False    # the translation did not work, so the person's own words were sent
-    second_failed: bool = False  # only the second language did not work, so `sent` does not have it
+    more: tuple[str, ...] = ()     # the same words in the other languages. VRChat got them in brackets
+    missing: tuple[str, ...] = ()  # English names of the other languages that did not work
     delivered: bool = True  # False: VRChat was not listening
     parts: int = 1          # how many chatbox messages
     unsent: int = 0         # how many of them did not leave, because VRChat was turned off
-    meaning: str = ""       # `sent` without the second language, translated back. It comes last
+    meaning: str = ""       # `sent`, translated back. It comes last

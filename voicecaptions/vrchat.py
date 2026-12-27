@@ -136,13 +136,25 @@ def split_text(text: str) -> list[str]:
     return parts
 
 
-def compose(main: str, second: str = "") -> list[str]:
-    """Messages with the words, and the same words in a second language in brackets under them."""
-    main, second = clean(main), clean(second)
-    if not second:
-        return split_text(main)
-    both = f"{main}\n({second})"
-    return [both] if main and fits(both) else split_text(main) + split_text(f"({second})")
+def compose(main: str, *others: str) -> list[str]:
+    """Messages with the words, and the same words in other languages in brackets under them.
+
+    As many languages as fit stand together. A language that does not fit begins a new message.
+    """
+    texts = [clean(main), *(f"({text})" for text in map(clean, others) if text)]
+    messages: list[str] = []
+    together = ""
+    for text in filter(None, texts):
+        joined = f"{together}\n{text}" if together else text
+        if fits(joined):
+            together = joined
+            continue
+        if together:
+            messages.append(together)
+        together = text if fits(text) else ""
+        if not together:
+            messages += split_text(text)
+    return messages + ([together] if together else [])
 
 
 def reading_time(text: str) -> float:
@@ -190,7 +202,7 @@ class VRChatChatbox:
     def __init__(self, host: str = "127.0.0.1", port: int = 9000) -> None:
         self._address = (host, port)
         self._typed: deque[tuple[str, bool]] = deque()  # (message, is it the first part)
-        self._captions: deque[str] = deque()
+        self._captions: deque[tuple[str, str]] = deque()  # (words, the same words in a second language)
         self._typing_wanted = False
         self._typing_sent = False
         self._typed_at = -math.inf      # earliest moment for a new typed message
@@ -213,12 +225,15 @@ class VRChatChatbox:
                 self._typed.extend((part, i == 0) for i, part in enumerate(parts))
                 self._wake.notify()
 
-    def caption(self, text: str) -> None:
-        """Send translated words or a sound label. The oldest are dropped when there are too many."""
+    def caption(self, text: str, second: str = "") -> None:
+        """Send translated words or a sound label. The oldest are dropped when there are too many.
+
+        The second language only uses room that is free: it never costs words of the first one.
+        """
         parts = split_text(text)
         with self._wake:
-            self._captions.extend(parts)
-            while sum(count_chars(c) + 1 for c in self._captions) > MAX_CHARS * MAX_CAPTION_BACKLOG:
+            self._captions.extend((part, clean(second) if len(parts) == 1 else "") for part in parts)
+            while sum(count_chars(c) + 1 for c, _ in self._captions) > MAX_CHARS * MAX_CAPTION_BACKLOG:
                 self._captions.popleft()
             self._wake.notify()
 
@@ -304,10 +319,13 @@ class VRChatChatbox:
         if self._captions:
             if now < self._caption_at:
                 return None, self._caption_at - now
-            merged = self._captions.popleft()
-            while self._captions and fits(merged + "\n" + self._captions[0]):
-                merged += "\n" + self._captions.popleft()
-            return ("caption", merged, False), None
+            lines = [self._captions.popleft()]
+            while self._captions and fits("\n".join(words for words, _ in [*lines, self._captions[0]])):
+                lines.append(self._captions.popleft())
+            both = "\n".join(f"{words}\n({second})" if second else words for words, second in lines)
+            if self._captions or not fits(both):  # people talk fast, or it is too long
+                both = "\n".join(words for words, _ in lines)
+            return ("caption", both, False), None
         return None, None
 
     def _sent(self, kind: str, text: str) -> None:
