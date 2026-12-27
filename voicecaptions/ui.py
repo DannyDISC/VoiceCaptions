@@ -80,7 +80,7 @@ ICONS = {
     "pause": "\ue769", "play": "\ue768", "clear": "\ue74d", "settings": "\ue713", "back": "\ue72b",
     "refresh": "\ue72c", "check": "\ue73e", "copy": "\ue8c8", "send": "\ue724", "down": "\ue74b",
     "next": "\ue76c", "plus": "\ue710", "minus": "\ue738", "close": "\ue711",
-    "undo": "\ue7a7", "message": "\ue8bd", "language": "\ue774",
+    "undo": "\ue7a7", "message": "\ue8bd", "language": "\ue774", "microphone": "\ue720",
 }
 
 STYLE = f"""
@@ -306,12 +306,18 @@ class CaptionView(QAbstractScrollArea):
     GAP = 0.5   # space between lines, in font sizes
     DOCK = 68   # height of the strip with the big buttons
     # "second": the same words in another language. "wait": what stands in that place instead.
+    HELP = ("Captions will show up here",
+            "Play a video or join a VRChat world. Choose your caption language in Settings.",
+            "The green bars at the top move when sound comes in. (?) after a caption means: this may be wrong.")
+    HELP_OFF = ("Captions are off", "Your own words show up here when you send them.",
+                "To see what other people say, open Settings and turn on: Show captions of other people.")
     ROLES = {"second": SECOND, "wait": DIM, "note": DIM, "problem": WARN}
 
     def __init__(self) -> None:
         super().__init__()
         self.font_px = 26
         self.show_language = True
+        self.captions = True   # False: the person only speaks or types
         self.following = True
         self._lines: list[_Line] = []
         self._closed: deque[tuple[int, float]] = deque(maxlen=200)  # finished captions: id and start
@@ -799,12 +805,13 @@ class CaptionView(QAbstractScrollArea):
 
     def _paint_help(self, painter: QPainter) -> None:
         area = QRectF(self.viewport().rect()).adjusted(24, 16, -24, -16)
+        title, first, second = self.HELP if self.captions else self.HELP_OFF
         parts = [
             (ICONS["message"], _icon_font(52), ACCENT, 18.0),
-            ("Captions will show up here", _font(min(self.font_px, 32) * 1.05, QFont.Weight.Bold), TEXT, 10.0),
-            ("Play a video or join a VRChat world. Choose your caption language in Settings.",
+            (title, _font(min(self.font_px, 32) * 1.05, QFont.Weight.Bold), TEXT, 10.0),
+            (first,
              _font(min(self.font_px, 28) * 0.8, QFont.Weight.Normal), DIM, 10.0),
-            ("The green bars at the top move when sound comes in. (?) after a caption means: this may be wrong.",
+            (second,
              _font(min(self.font_px, 28) * 0.8, QFont.Weight.Normal), DIM, 0.0),
         ]
         flags = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap
@@ -906,8 +913,8 @@ class StatusLight(QWidget):
             painter.setPen(QPen(QColor(WARN), 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             for x in (middle.x() - 5, middle.x() + 5):
                 painter.drawLine(QPointF(x, middle.y() - 7), QPointF(x, middle.y() + 7))
-        elif self.state == "waiting":
-            painter.setPen(QPen(QColor(WARN), 4))
+        elif self.state in ("waiting", "off"):
+            painter.setPen(QPen(QColor(WARN if self.state == "waiting" else DIM), 4))
             painter.drawEllipse(middle, 7, 7)
         else:
             painter.setPen(Qt.PenStyle.NoPen)
@@ -929,6 +936,7 @@ class FitLabel(QLabel):
         super().__init__(text)
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setMinimumWidth(1)
+        self.newest = False  # True: a text that does not fit loses its start, not its end
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
@@ -939,7 +947,8 @@ class FitLabel(QLabel):
         painter = QPainter(self)
         painter.setFont(self.font())
         painter.setPen(self.palette().color(self.foregroundRole()))
-        words = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.width())
+        side = Qt.TextElideMode.ElideLeft if self.newest else Qt.TextElideMode.ElideRight
+        words = self.fontMetrics().elidedText(self.text(), side, self.width())
         painter.drawText(self.rect(), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, words)
         painter.end()
 
@@ -1160,6 +1169,52 @@ class UpdatePanel(QFrame):
 
 # ---------------------------------------------------------------- reply box
 
+class SpeakBar(QFrame):
+    """The microphone button, and what the program hears from the person who uses it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("bar")
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.button = _button("Speak", "microphone")
+        self.button.setCheckable(True)
+        self.words = FitLabel("")
+        self.meter = LevelMeter()
+        self.meter.setAccessibleName("Sound level of your microphone")
+        self.meter.setMaximumWidth(120)
+        self._box = QGridLayout(self)
+        self._box.setContentsMargins(12, 10, 14, 0)
+        self._box.setHorizontalSpacing(12)
+        self._box.setVerticalSpacing(4)
+        self.set_narrow(False)
+        self.show_on(False)
+
+    def set_narrow(self, narrow: bool) -> None:
+        """In a narrow window the words get a row of their own."""
+        places = ((0, 0, 1), (1, 0, 2), (0, 1, 1)) if narrow else ((0, 0, 1), (0, 1, 1), (0, 2, 1))
+        for widget, (row, column, columns) in zip((self.button, self.words, self.meter), places):
+            self._box.removeWidget(widget)
+            self._box.addWidget(widget, row, column, 1, columns)
+        for column in range(3):
+            self._box.setColumnStretch(column, column == 1)
+        self.meter.setMinimumWidth(84 if narrow else 120)
+
+    def show_on(self, on: bool) -> None:
+        self.button.setText("Microphone on" if on else "Speak")
+        self.button.setAccessibleName("Turn the microphone off" if on else "Turn the microphone on")
+        self.button.setProperty("primary", on)
+        _set_button_icon(self.button, "microphone")
+        self.button.style().polish(self.button)
+        self.meter.set_muted(not on)
+        self.meter.setVisible(on)
+
+    def tell(self, words: str, color: str, newest: bool = False) -> None:
+        self.words.newest = newest
+        self.words.setStyleSheet(f"font-size: 17px; font-weight: 600; color: {color};")
+        self.words.setText(words)
+        self.words.setAccessibleName(words)
+
+
 class ReplyEdit(QPlainTextEdit):
     """Grows from one to three rows. Enter sends, Shift+Enter starts a new row."""
 
@@ -1282,6 +1337,13 @@ class ReplyBar(QFrame):
     def resizeEvent(self, event: QResizeEvent) -> None:
         if event.size().width() != event.oldSize().width():
             self._arrange()
+
+    def add(self, words: str) -> None:
+        """Put spoken words behind the ones that are there, so that the person can change them before sending."""
+        cursor = self.edit.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        cursor.insertText(" " * bool(self._text()) + words)
+        self.edit.setTextCursor(cursor)
 
     def _text(self) -> str:
         return self.edit.toPlainText().strip()
@@ -1719,9 +1781,10 @@ class SourcePage(Page):
                                         "An app that is set to another one is not heard."),
               ("app", "Only one app", "If an app is missing: open it, play a sound in it, then press Refresh."),
               ("device", "One speaker or headset", ""))
+    EVERYTHING = "All PC sound"
 
-    def __init__(self, list_sources: Callable[[], list[Source]]) -> None:
-        super().__init__("Listen to")
+    def __init__(self, list_sources: Callable[[], list[Source]], title: str = "Listen to") -> None:
+        super().__init__(title)
         self._list_sources = list_sources
         self._current = "default"
         self.sources: list[Source] = []
@@ -1805,8 +1868,15 @@ class SourcePage(Page):
                 return source.name
         kind, _, name = source_id.partition(":")
         if kind == "default" or not name:
-            return "All PC sound"
+            return self.EVERYTHING
         return name.removesuffix(".exe") if kind == "app" else name
+
+
+class MicPage(SourcePage):
+    GROUPS = (("default", "Windows decides", "The microphone that Windows uses now. In VR that is mostly the one of "
+                                             "your headset."),
+              ("mic", "One microphone", "If yours is missing: connect it, then press Refresh."))
+    EVERYTHING = "Windows microphone"
 
 
 class TextSize(QWidget):
@@ -1865,6 +1935,8 @@ class SettingsPage(Page):
     open_languages = Signal()
     open_caption_languages = Signal(str)  # name of the setting
     open_replies = Signal()
+    open_mics = Signal()
+    open_own_language = Signal()
     check = Signal()               # look for a new version now
 
     PUBLIC = "Everyone near you can read this."
@@ -1877,6 +1949,7 @@ class SettingsPage(Page):
         self.categories: dict[str, Row] = {}
 
         box = self.card("Listening")
+        self._switch(box, "captions", "Show captions of other people")
         self.source = Row("link", "What to listen to")
         self.source.clicked.connect(self.open_sources)
         self.language = Row("link", "Spoken language")
@@ -1927,6 +2000,20 @@ class SettingsPage(Page):
         box.addWidget(self.text_size)
         self._switch(box, "on_top", "Always on top", "Keep this window in front of other windows")
         self._switch(box, "show_language", "Show the spoken language", "For example, German")
+
+        box = self.card("Speak instead of typing", "For people who can speak. Your words become text, are translated "
+                                                   "when you want that, and go to VRChat. No keyboard is needed.")
+        self._switch(box, "speak", "Show the microphone button")
+        self.mic = Row("link", "Microphone")
+        self.mic.clicked.connect(self.open_mics)
+        box.addWidget(self.mic)
+        self.own_language = Row("link", "The language that I speak")
+        self.own_language.clicked.connect(self.open_own_language)
+        box.addWidget(self.own_language)
+        self.own_replies = Row("link", "Translate my words")
+        self.own_replies.clicked.connect(self.open_replies)
+        box.addWidget(self.own_replies)
+        self._switch(box, "speak_send", "Send each sentence at once", warning=True)
 
         box = self.card("VRChat chatbox", "In VRChat, turn on OSC first: Action Menu, Options, OSC, Enabled.")
         self._switch(box, "vrchat", "Type replies to VRChat", "Shows the reply box under the captions")
@@ -2037,22 +2124,40 @@ class SettingsPage(Page):
         """Switches that do nothing at the moment are dimmed."""
         s = self._settings
         codes, replies = s.caption_languages(), _names(s.reply_languages())
+        self.switches["captions"].set_note(
+            "Turn this off if you only want to speak or type. Then the AI for captions and sounds is not loaded, and "
+            "your game has more memory." if s.captions else
+            "Off: the AI for captions and sounds is not loaded. Turn this on to read what other people say.")
+        for row in (self.source, self.language, self.caption_language, self.switches["caption_second"],
+                    self.switches["sounds"]):
+            row.setEnabled(s.captions)
+        speaks = s.speak and s.vrchat
+        self.switches["speak"].setEnabled(s.vrchat)
+        self.switches["speak"].set_note("The microphone is always off when the program starts." if s.vrchat else
+                                        "First turn on: Type replies to VRChat")
+        for row in (self.mic, self.own_language, self.own_replies, self.switches["speak_send"]):
+            row.setEnabled(speaks)
+        self.own_replies.set_note(f"To {' + '.join(replies)}" if replies else "Off: sent as you speak")
+        self.switches["speak_send"].set_note(
+            self.PUBLIC + " The AI can write a wrong word." if s.speak_send else
+            "Off: your words come into the reply box. You read them, then press Send.")
         self.caption_language.set_note(_about(s.caption_language))
         same = s.caption_second and s.caption_second_language == s.caption_language
         self.second.set_note(_about(s.caption_second_language, AGAIN if same else ""))
-        self.second.setEnabled(s.caption_second)
+        self.second.setEnabled(s.captions and s.caption_second)
         translated = s.live and s.live_translate and s.caption_language not in ("en", *FINISHED_ONLY)
         live = ("Dim words can still change, the darker ones most." if translated else
                 "Dim words can still change." if s.caption_language == "en" else "Dim words stay in English.")
         self.switches["live"].set_note(live + " White words are done. (?) means the words may be wrong.")
+        self.switches["live"].setEnabled(s.captions or speaks)
         row = self.switches["live_translate"]
-        row.setEnabled(s.live and s.caption_language not in ("en", *FINISHED_ONLY))
+        row.setEnabled(s.captions and s.live and s.caption_language not in ("en", *FINISHED_ONLY))
         row.set_note("Not needed: your captions are in English." if s.caption_language == "en" else
                      f"{CAPTION_LANGUAGES[s.caption_language]} is too slow for this." if s.caption_language in FINISHED_ONLY
                      else "First turn on the switch above." if not s.live else
                      "More work for the graphics card. If a game gets slow or VR stops, turn this off.")
         for name in ("vrchat_captions", "vrchat_sounds"):
-            self.switches[name].setEnabled(s.vrchat)
+            self.switches[name].setEnabled(s.vrchat and s.captions)
         self.replies.set_note(f"To {' + '.join(replies)}" if replies else "Off")
         self.replies.setEnabled(s.vrchat)
         warning, names = [self.PUBLIC], _names(codes)
@@ -2068,7 +2173,7 @@ class SettingsPage(Page):
                            "listen to.")
         self.switches["vrchat_captions"].set_note(" ".join(warning))
         for row in self.categories.values():
-            row.setEnabled(self._settings.sounds)
+            row.setEnabled(s.sounds and s.captions)
 
     def set_xsoverlay(self, state: str, message: str) -> None:
         fallback = {"ok": "Connected to XSOverlay.", "error": "XSOverlay did not answer."}
@@ -2083,6 +2188,7 @@ class CaptionWindow(QWidget):
     say = Signal(int, str)       # number of the reply, for show_reply_news
     typing = Signal(bool)
     paused = Signal(bool)
+    microphone = Signal(bool)    # the person turned it on or off
     closing = Signal()
     update_check = Signal()
     update_wanted = Signal()
@@ -2090,7 +2196,8 @@ class CaptionWindow(QWidget):
     restart_wanted = Signal()
 
     def __init__(self, settings: Settings, languages: dict[str, str], categories: Sequence[Any],
-                 list_sources: Callable[[], list[Source]]) -> None:
+                 list_sources: Callable[[], list[Source]],
+                 list_microphones: Callable[[], list[Source]] = lambda: []) -> None:
         super().__init__()
         self.settings = settings
         self._languages = languages
@@ -2098,6 +2205,7 @@ class CaptionWindow(QWidget):
         self._status: dict[str, tuple[str, str]] = {}
         self._translation = ("checking", "")  # what the translator said last
         self._live_busy = False               # live translation pauses
+        self._mic = ("waiting", "")           # what the microphone said last
         self._replies = 0                 # how many were typed
         self._openers: dict[QWidget, QWidget] = {}  # where Back leads to, for pages that open from several places
         self._update = _Update()
@@ -2134,6 +2242,7 @@ class CaptionWindow(QWidget):
         self.update_bar.setObjectName("news")
         self.update_bar.hide()
         self.view = CaptionView()
+        self.speak = SpeakBar()
         self.reply = ReplyBar()
         main = QWidget()
         main.setObjectName("page")
@@ -2145,11 +2254,16 @@ class CaptionWindow(QWidget):
         box.addWidget(self.translation_notice)
         box.addWidget(self.update_bar)
         box.addWidget(self.view, 1)
+        box.addWidget(self.speak)
         box.addWidget(self.reply)
 
         self.settings_page = SettingsPage(settings, categories)
         self.source_page = SourcePage(list_sources)
+        self.mic_page = MicPage(list_microphones, "Microphone")
         self.language_page = LanguagePage(languages)
+        self.own_language_page = LanguagePage(
+            languages, "My language",
+            note="Finds the language by itself. For short sentences it is better to choose your language.")
         self.caption_language_pages = {
             name: LanguagePage(CAPTION_LANGUAGES, title, first="en", note="No extra files needed")
             for (_, name), title in zip(CAPTION_CHOICES, ("Caption language", "Second language"))}
@@ -2161,7 +2275,8 @@ class CaptionWindow(QWidget):
         self.notes_page = NotesPage()
         self.pages = QStackedWidget(self)
         for page in (main, self.settings_page, self.source_page, self.language_page, self.replies_page, self.notes_page,
-                     *self.caption_language_pages.values(), *self.reply_language_pages.values()):
+                     *self.caption_language_pages.values(), *self.reply_language_pages.values(),
+                     self.mic_page, self.own_language_page):
             self.pages.addWidget(page)
         self._main = main
         outer = QVBoxLayout(self)
@@ -2172,6 +2287,7 @@ class CaptionWindow(QWidget):
         self.status.pause.toggled.connect(self._set_paused)
         self.status.clear.clicked.connect(self.view.clear)
         self.status.settings.clicked.connect(self.open_settings)
+        self.speak.button.toggled.connect(self._set_microphone)
         self.reply.say.connect(self._send_reply)
         self.reply.typing.connect(self.typing)
         self.reply.language.clicked.connect(lambda: self._open_over(self.replies_page))
@@ -2182,6 +2298,8 @@ class CaptionWindow(QWidget):
         self.settings_page.open_languages.connect(self._open_languages)
         self.settings_page.open_caption_languages.connect(self._open_caption_languages)
         self.settings_page.open_replies.connect(lambda: self._open_over(self.replies_page))
+        self.settings_page.open_mics.connect(self._open_mics)
+        self.settings_page.open_own_language.connect(self._open_own_language)
         self.settings_page.check.connect(self._check_update)
         self.settings_page.repair.clicked.connect(self._request_repair)
         self.replies_page.changed.connect(self._change_replies)
@@ -2196,9 +2314,11 @@ class CaptionWindow(QWidget):
             panel.pressed.connect(self._update_pressed)
         self.source_page.picked.connect(lambda source: self._picked("source", source))
         self.language_page.picked.connect(lambda code: self._picked("language", code))
+        self.mic_page.picked.connect(lambda source: self._picked("mic", source))
+        self.own_language_page.picked.connect(lambda code: self._picked("mic_language", code))
         for name, page in self.caption_language_pages.items():
             page.picked.connect(lambda code, name=name: self._picked(name, code))
-        for page in (self.source_page, self.language_page, *self.caption_language_pages.values()):
+        for page in (self.source_page, self.language_page, self.mic_page, self.own_language_page, *self.caption_language_pages.values()):
             page.back.connect(lambda: self.pages.setCurrentWidget(self.settings_page))
 
         self._restore_geometry()
@@ -2266,6 +2386,8 @@ class CaptionWindow(QWidget):
         state, message = self._translation
         replies = self.settings.replies_translated()
         codes = self.settings.caption_languages()
+        if not self.settings.captions:
+            codes = ["en"]  # nothing to translate
         effects = [effect for effect, on in (("Showing only English for now." if codes[0] == "en" else
                                               "Showing English for now.", codes != ["en"]),
                                              ("Your own words are sent for now.", replies)) if on]
@@ -2316,6 +2438,8 @@ class CaptionWindow(QWidget):
         """Say the most important thing: a problem, then paused, then waiting, then talking."""
         parts = [self._status.get(part, ("waiting", "Starting")) for part in ("audio", "speech")]
         parts += [self._status.get(part, ("ok", "")) for part in ("sounds", "outputs")]
+        if self.settings.captions:  # "off" is news from before: it starts again now
+            parts = [("waiting", "Starting") if state == "off" else (state, message) for state, message in parts]
         errors = [message for state, message in parts if state == "error"]
         waits = [message for state, message in parts if state == "waiting"]
         error = bool(errors)
@@ -2328,6 +2452,8 @@ class CaptionWindow(QWidget):
             light, words = "waiting", next((message for message in waits if message != "Starting"), "Starting")
             if not self.status.room_for(words):
                 words, long = "Please wait", words
+        elif not self.settings.captions:
+            light, words = "off", "Captions are off"
         elif self._talking:
             light, words = "talking", "Someone is talking"
         else:
@@ -2336,9 +2462,12 @@ class CaptionWindow(QWidget):
         notice_state, notice = self._status.get("notice", ("ok", ""))
         if notice_state == "error":
             long, error = notice, True
+        if not long and self.speak.button.isChecked() and self._mic[0] == "error":
+            long, error = self._mic[1], True
         self.status.light.set_state(light)
         self.status.words.setText(words)
         self.banner.show_message(long, error)
+        self._show_microphone()
         self._fit_bars()
 
     def _set_paused(self, paused: bool) -> None:
@@ -2352,6 +2481,63 @@ class CaptionWindow(QWidget):
         self.status.meter.set_muted(paused)
         self._show_status()
         self.paused.emit(paused)
+
+    # ---- the person's own voice
+
+    def _set_microphone(self, on: bool) -> None:
+        self._mic = ("waiting", "")
+        self.speak.show_on(on)
+        self._show_status()
+        self.microphone.emit(on)
+
+    def set_microphone(self, state: str, text: str) -> None:
+        """News about the microphone, see Microphone in mic.py."""
+        if self.speak.button.isChecked():
+            old, self._mic = self._mic, (state, _clean(text))
+            self._show_status() if "error" in (old[0], state) else self._show_microphone()
+
+    def set_own_level(self, level: float) -> None:
+        self.speak.meter.set_level(level)
+
+    def hear_own_words(self, text: str) -> None:
+        """A finished sentence. It can still come a moment after the microphone was turned off."""
+        if not self.settings.speak:
+            return
+        if self.settings.speak_send:
+            self._send_reply(text)
+        else:
+            self.reply.add(text)
+
+    def _show_microphone(self) -> None:
+        """Say the most important thing about it in one row."""
+        state, text = self._mic
+        speech = self._status.get("speech", ("waiting", ""))[0]
+        if not self.speak.button.isChecked():
+            ready = "Press the button, then speak. "
+            self.speak.tell(ready + ("Your words go to VRChat as text." if self.settings.speak_send else
+                                     "Your words come into the reply box."), DIM)
+        elif state == "error":
+            self.speak.tell("The microphone does not work.", WARN)
+        elif speech == "error":
+            self.speak.tell("Your words cannot become text now.", WARN)
+        elif state == "words":
+            self.speak.tell(text, LIVE, newest=True)
+        elif state == "unclear":
+            self.speak.tell("Not sent, not clear. Please say it again." + (f" ({text})" if text else ""), WARN)
+        elif state == "waiting":
+            self.speak.tell(text or "Opening the microphone", DIM)
+        elif speech != "ok":
+            self.speak.tell("You can speak. The AI is starting, so your first words come later.", WARN)
+        else:
+            self.speak.tell("Speak now", GOOD)
+
+    def _open_mics(self) -> None:
+        self.mic_page.open(self.settings.mic)
+        self.pages.setCurrentWidget(self.mic_page)
+
+    def _open_own_language(self) -> None:
+        self.own_language_page.open(self.settings.mic_language)
+        self.pages.setCurrentWidget(self.own_language_page)
 
     # ---- replies
 
@@ -2482,7 +2668,7 @@ class CaptionWindow(QWidget):
         def height(part: QWidget) -> int:
             return part.heightForWidth(width) if part.hasHeightForWidth() else part.sizeHint().height()
 
-        room = self.height() - sum(height(part) for part in (self.status, self.banner, self.reply) if not part.isHidden())
+        room = self.height() - sum(height(part) for part in (self.status, self.banner, self.speak, self.reply) if not part.isHidden())
         fits = bool(notice.text()) and (self.banner.isHidden() or room - height(notice) >= 60)
         notice.setVisible(fits)
         room -= height(notice) if fits else 0
@@ -2602,6 +2788,17 @@ class CaptionWindow(QWidget):
 
     def _apply(self) -> None:
         self.view.set_style(self.settings.font_size, self.settings.show_language)
+        self.view.captions = self.settings.captions
+        self.view.viewport().update()
+        if not self.settings.captions:
+            self.status.pause.setChecked(False)
+        self.status.pause.setEnabled(self.settings.captions)
+        speaks = self.settings.vrchat and self.settings.speak
+        if not speaks:
+            self.speak.button.setChecked(False)
+        self.speak.setVisible(speaks)
+        self.setMinimumHeight(440 + (90 if speaks else 0))  # one row more, and warnings must still fit
+        self._show_status()
         self.reply.setVisible(self.settings.vrchat)
         self.reply.set_languages(_names(self.settings.reply_languages()))
         self.replies_page.refresh(self.settings)
@@ -2611,7 +2808,10 @@ class CaptionWindow(QWidget):
     def _show_links(self) -> None:
         source = self.source_page.name_of(self.settings.source)
         language = self._languages.get(self.settings.language, "")
-        self.status.source.setText(source)
+        self.status.source.setText(source if self.settings.captions else "")
+        self.settings_page.mic.set_note(self.mic_page.name_of(self.settings.mic))
+        own = self._languages.get(self.settings.mic_language, "")
+        self.settings_page.own_language.set_note(own or "Auto: finds the language by itself")
         self.settings_page.source.set_note(source)
         self.settings_page.language.set_note(language or "Auto: finds the language by itself")
 
@@ -2644,6 +2844,7 @@ class CaptionWindow(QWidget):
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         self.status.set_narrow(event.size().width() < 740)
+        self.speak.set_narrow(event.size().width() < 740)
         self._fit_bars()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:

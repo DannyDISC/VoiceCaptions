@@ -374,6 +374,7 @@ class FakeReader:
 
 
 class FakeTarget:
+    log_name = "the test device"
     name, missing = "Fake", "Fake is not here"
 
     def __init__(self):
@@ -571,6 +572,11 @@ class TargetTest(unittest.TestCase):
         self.assertEqual(audio._target("app:VRChat.exe").missing, "Open VRChat to start")
         self.assertEqual(audio._target("device:Headset: left").missing, "Headset: left is not connected")
         self.assertEqual(audio._target("default").missing, "No speakers or headset found")
+
+    def test_no_device_name_in_the_log(self) -> None:
+        for target in (audio._target("device:Anna's AirPods"), audio._MicTarget("mic:Anna's AirPods")):
+            self.assertIn("Anna", target.missing)          # the window says it
+            self.assertNotIn("Anna", target.log_name)
         with self.assertLogs("voicecaptions.audio", "WARNING"):
             self.assertEqual(audio._target("nonsense").name, "All PC sound")
 

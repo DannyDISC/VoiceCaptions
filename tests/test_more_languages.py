@@ -602,7 +602,7 @@ class TimesTest(TwoLanguagesCase):
         engine, took = speech.SpeechEngine(ROOT, "best", lambda *_: None), []
         engine.took = took.append
         engine._ready.set()
-        with mock.patch.object(engine, "_post", side_effect=lambda *_: time.sleep(0.05) or {"segments": []}):
+        with mock.patch.object(engine, "_post", side_effect=lambda *_, **__: time.sleep(0.05) or {"segments": []}):
             self.assertIsNotNone(engine.translate(np.zeros(16000, np.float32)))
         self.assertTrue(0.04 < took[0] < 1, took)
         with self.assertLogs("voicecaptions.speech", "WARNING"):

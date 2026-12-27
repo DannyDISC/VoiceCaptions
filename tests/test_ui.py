@@ -1549,8 +1549,8 @@ class SettingsPages(WindowCase):
         w = self.make()
         w.open_settings()
         for name, row in w.settings_page.switches.items():
-            if name == "live_translate":
-                continue   # dimmed with English, see the test above
+            if name in ("live_translate", "speak_send"):
+                continue   # dimmed now, see the tests for them
             before = getattr(w.settings, name)
             count = len(w.changes)
             row.click()
@@ -1567,7 +1567,8 @@ class SettingsPages(WindowCase):
             self.assertIs(w.pages.currentWidget(), w.settings_page, name)
         self.assertEqual(set(w.settings_page.switches), {
             "caption_second", "live", "safe_graphics", "on_top", "show_language", "vrchat", "vrchat_captions",
-            "vrchat_sounds", "sounds", "xs_sounds", "xs_captions", "xs_trouble", "live_translate", "check_updates"})
+            "vrchat_sounds", "sounds", "xs_sounds", "xs_captions", "xs_trouble", "live_translate", "check_updates",
+            "captions", "speak", "speak_send"})
 
     def test_second_caption_language(self):
         w = self.make()

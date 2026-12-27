@@ -677,6 +677,7 @@ class FakeWindow(QObject):
     say = Signal(int, str)
     typing = Signal(bool)
     paused = Signal(bool)
+    microphone = Signal(bool)
     closing = Signal()
     update_wanted = Signal()
     update_cancelled = Signal()
@@ -686,7 +687,8 @@ class FakeWindow(QObject):
     def __init__(self, settings: Settings, journal: mock.Mock) -> None:
         super().__init__()
         self.settings = settings
-        for name in ("show_caption", "show_sound", "set_status", "set_level", "set_talking", "show"):
+        for name in ("show_caption", "show_sound", "set_status", "set_level", "set_talking", "show",
+                     "set_microphone", "set_own_level", "hear_own_words"):
             setattr(self, name, mock.Mock())
         self.show_reply_news, self.show_update = journal.show_reply_news, journal.show_update
 

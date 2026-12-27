@@ -2,8 +2,8 @@
 
 Live captions for any voice on your PC, plus labels for sounds such as burps, farts and laughs.
 It works with VRChat, Discord, YouTube, games and other programs. Captions can have two languages.
-You can type replies for VRChat, also in up to three other languages at once.
-The speech AI and the translator run on your own PC. Sound and captions stay there, unless you turn on sharing captions with VRChat.
+You can type or speak replies for VRChat, also in up to three other languages at once.
+The speech AI and the translator run on your own PC. Sound and captions stay there. Only your own replies go to VRChat, and captions when you turn that on.
 
 > **This is a dev version (1.5.0-dev), not a finished program.** Until now it ran on only two PCs: one with
 > AMD Radeon RX 7900 XT, AMD Ryzen 7 7800X3D and Windows 11, and the PC of a tester with **NVIDIA GeForce RTX 4090** and a modern
@@ -115,6 +115,33 @@ The program shows a note at these languages. In its own window they look right.
 
 **Translations can be wrong.** A sentence can get another meaning, or sound rude. **It means** shows many mistakes, but not all.
 Short, simple sentences without slang work best. Languages that few people speak come out wrong more often, even in easy sentences.
+
+## Speak instead of typing
+
+For people who can speak. Your voice becomes text, is translated when you want that, and goes to the VRChat chatbox. You need no keyboard.
+
+1. Turn on **Settings > Speak instead of typing > Show the microphone button**.
+2. Choose **The language that I speak**. For short sentences this is better than Auto.
+3. If you like, choose other languages at **Translate my words**. They are the same as for typed replies.
+4. Close Settings, press **Speak**, and speak. A short pause ends a sentence, and then it is sent. Press the button again to turn the microphone off.
+
+| You see | It means |
+|---|---|
+| **Speak now** | The microphone is on. The green bars move when it hears you. |
+| Your words beside the button | What the AI heard so far. This was not sent yet. |
+| **Not sent, not clear** | The AI was not sure, so nobody got these words. Say it again. |
+
+- **Everyone near you can read your words**, and the AI can write a wrong one. If you want to read them first, turn off
+  **Send each sentence at once**: then they come into the reply box, and you press Send.
+- The microphone is always off when the program starts. Your voice stays on this PC and is never saved.
+- Use a headset. A microphone that hears the speakers would send other people's words as yours.
+- This button is not the microphone of VRChat. VRChat can be muted or not, both work.
+- If it stays silent: look in Windows under **Settings > Privacy & security > Microphone**, and choose the right one under **Microphone**.
+
+**You only want to speak or type, and need no captions?** Turn off **Settings > Listening > Show captions of other people**.
+Then the AI for captions and sounds is not loaded, and your game has more graphics memory. The speech AI is loaded only when
+you press **Speak**, and unloaded about a minute after you turn the microphone off. **Pause** does the same for captions: after about a minute
+the AI is unloaded, and **Resume** loads it again, which takes some seconds.
 
 ## Use it in VR with XSOverlay
 

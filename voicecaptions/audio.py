@@ -36,6 +36,7 @@ log = logging.getLogger("voicecaptions.audio")
 
 VRCHAT = "VRChat.exe"
 ALL_SOUND = Source("default", "All PC sound", "default")
+WINDOWS_MIC = Source("default", "Windows microphone", "default")   # the one that Windows uses now
 
 _POLL = 0.01          # seconds between two looks for new sound
 _CHECK = 0.5          # seconds between two looks at devices and apps
@@ -227,7 +228,7 @@ _IID_ACTIVATION_HANDLER = _GUID("{41D949AB-9862-444A-80F6-C261334DA5EB}")
 _FRIENDLY_NAME = _PropertyKey(_GUID("{A45C254E-DF1C-4EFD-8020-67D146A850E0}"), 14)
 
 _CLSCTX_ALL = 23
-_RENDER, _CONSOLE, _ACTIVE = 0, 0, 1
+_RENDER, _CAPTURE, _CONSOLE, _ACTIVE = 0, 1, 0, 1
 _SESSION_ACTIVE, _SESSION_EXPIRED = 1, 2
 _NOT_FOUND = 0x80070490
 
@@ -349,9 +350,9 @@ def _device_name(device: _Com) -> str:
         _ole32.PropVariantClear(byref(value))
 
 
-def _open_devices(enumerator: _Com) -> Iterator[_Com]:
-    """Every active output device, one after the other."""
-    with enumerator.get("EnumAudioEndpoints", 3, (ctypes.c_int, wintypes.DWORD), _RENDER, _ACTIVE) as found:
+def _open_devices(enumerator: _Com, flow: int = _RENDER) -> Iterator[_Com]:
+    """Every active output device, or with _CAPTURE every microphone, one after the other."""
+    with enumerator.get("EnumAudioEndpoints", 3, (ctypes.c_int, wintypes.DWORD), flow, _ACTIVE) as found:
         count = wintypes.UINT()
         _check("GetCount", found.call(3, (POINTER(wintypes.UINT),), byref(count)))
         for index in range(count.value):
@@ -360,9 +361,17 @@ def _open_devices(enumerator: _Com) -> Iterator[_Com]:
 
 
 def _output_devices() -> list[_Device]:
+    return _devices(_RENDER)
+
+
+def _microphones() -> list[_Device]:
+    return _devices(_CAPTURE)
+
+
+def _devices(flow: int) -> list[_Device]:
     devices: list[_Device] = []
     with _device_enumerator() as enumerator:
-        for order, device in enumerate(_open_devices(enumerator)):
+        for order, device in enumerate(_open_devices(enumerator, flow)):
             try:
                 device_id, name = _device_id(device), _device_name(device)
             except OSError as error:   # one broken or disappearing device must not hide the others
@@ -373,12 +382,12 @@ def _output_devices() -> list[_Device]:
     return devices
 
 
-def _default_output_id() -> str | None:
-    """The device that Windows plays to now, or None if there is none."""
+def _default_output_id(flow: int = _RENDER) -> str | None:
+    """The device that Windows plays to now, or with _CAPTURE its microphone, or None if there is none."""
     with _device_enumerator() as enumerator:
         try:
             device = enumerator.get("GetDefaultAudioEndpoint", 4, (ctypes.c_int, ctypes.c_int),
-                                    _RENDER, _CONSOLE)
+                                    flow, _CONSOLE)
         except _ComError as error:
             if error.code == _NOT_FOUND:
                 return None
@@ -621,6 +630,16 @@ def list_sources() -> list[Source]:
     return [ALL_SOUND, *devices, Source(f"app:{VRCHAT}", _app_name(VRCHAT), "app"), *others]
 
 
+def list_microphones() -> list[Source]:
+    """Every microphone the person can choose. Never raises."""
+    with _com():
+        try:
+            return [WINDOWS_MIC, *(Source(f"mic:{d.label}", d.label, "mic") for d in _microphones())]
+        except OSError:
+            log.exception("Could not list the microphones")
+            return [WINDOWS_MIC]
+
+
 # ---------------------------------------------------------------------------------------------
 # Readers: one open connection to a device or an app
 # ---------------------------------------------------------------------------------------------
@@ -676,7 +695,7 @@ class _DeviceReader:
         odd_name = not device.name.isascii() or len(device.name) > 100
         if odd_name and device.order < len(loopbacks):
             return loopbacks[device.order]
-        raise OSError(f"PortAudio does not know {device.name!r}")
+        raise OSError("PortAudio does not know this device")   # no name: testers send the log
 
     def read(self) -> np.ndarray:
         waiting = self._stream.get_read_available()
@@ -693,6 +712,40 @@ class _DeviceReader:
                 self._stream.close()
             finally:
                 self._audio.terminate()
+
+
+class _MicReader:
+    """One microphone, straight from Windows. Not with PortAudio: that knows only the devices of the moment when
+    its first user began, and _DeviceReader must be that one."""
+
+    rate = 48000
+
+    def __init__(self, device: _Device) -> None:
+        self.name = device.label
+        self._capture: _Com | None = None
+        with _device(device.id) as endpoint:
+            self._client = _activate(endpoint, _IID_AUDIO_CLIENT)
+        try:
+            wave = _WaveFormat(3, 1, self.rate, self.rate * 4, 4, 32, 0)   # 3: float, one channel
+            convert_well = 0x80000000 | 0x08000000   # Windows changes the rate and the channels
+            _check("Initialize", self._client.call(
+                3, (ctypes.c_int, wintypes.DWORD, ctypes.c_longlong, ctypes.c_longlong,
+                    POINTER(_WaveFormat), ctypes.c_void_p),
+                0, convert_well, 10_000_000, 0, byref(wave), None))   # room for one second
+            self._capture = self._client.get("GetService", 14, (POINTER(_GUID),), byref(_IID_CAPTURE_CLIENT))
+            _check("Start", self._client.call(10))
+        except BaseException:
+            self.close()
+            raise
+
+    def read(self) -> np.ndarray:
+        return np.concatenate([np.zeros(0, np.float32), *_read_packets(self._capture, 1)])
+
+    def close(self) -> None:
+        if self._capture:
+            self._client.call(11)
+            self._capture.release()
+        self._client.release()
 
 
 class _SharedSound:
@@ -896,6 +949,7 @@ class _DeviceTarget:
         self._wanted = name
         self.name = name or ALL_SOUND.name
         self.missing = f"{name} is not connected" if name else "No speakers or headset found"
+        self.log_name = "the sound device" if name else self.name   # "Anna's AirPods" must not be in the log
 
     def find(self, current: str | None) -> str | None:
         if self._wanted is None:
@@ -914,12 +968,35 @@ class _DeviceTarget:
         return _device_peak(key) > 0
 
 
+class _MicTarget(_DeviceTarget):
+    """One microphone, or whichever Windows uses now."""
+
+    def __init__(self, name: str | None) -> None:
+        super().__init__(name)
+        self.name = name or WINDOWS_MIC.name
+        self.missing = f"{name} is not connected" if name else "No microphone found"
+        self.log_name = "the microphone"
+
+    def find(self, current: str | None) -> str | None:
+        if self._wanted is None:
+            return _default_output_id(_CAPTURE)
+        if current and _is_active(current):
+            return current
+        return next((d.id for d in _microphones() if d.label == self._wanted), None)
+
+    def open(self, key: str, _stop: threading.Event) -> _Reader:
+        device = next((d for d in _microphones() if d.id == key), None)
+        if device is None:
+            raise OSError("The microphone has just gone")
+        return _MicReader(device)
+
+
 class _AppTarget:
     """One app. The key is the id of its top process."""
 
     def __init__(self, exe: str) -> None:
         self._exe = exe
-        self.name = _app_name(exe)
+        self.name = self.log_name = _app_name(exe)
         self.missing = f"Open {self.name} to start"
 
     def find(self, current: int | None) -> int | None:
@@ -932,8 +1009,10 @@ class _AppTarget:
         return True   # an app connection delivers all the time, also while the app is quiet
 
 
-def _target(source_id: str) -> _DeviceTarget | _AppTarget:
+def _target(source_id: str, microphone: bool = False) -> _DeviceTarget | _AppTarget:
     kind, _, name = source_id.partition(":")
+    if microphone:
+        return _MicTarget(name if kind == "mic" and name else None)
     if kind == "app" and name:
         return _AppTarget(name)
     if kind == "device" and name:
@@ -949,9 +1028,9 @@ class _Worker(threading.Thread):
     STABLE = 3.0   # a connection that lasted this many seconds counts as good again
 
     def __init__(self, source_id: str, on_block: Callable[[np.ndarray], None],
-                 on_status: Callable[[str, str], None]) -> None:
-        super().__init__(name="audio", daemon=True)
-        self._target = _target(source_id)
+                 on_status: Callable[[str, str], None], microphone: bool = False) -> None:
+        super().__init__(name="microphone" if microphone else "audio", daemon=True)
+        self._target = _target(source_id, microphone)
         self._on_block, self._on_status = on_block, on_status
         self._stopping = threading.Event()
         self._gate = threading.RLock()   # held during a callback, so that stop() can wait for its end
@@ -1038,7 +1117,7 @@ class _Worker(threading.Thread):
         self._failures += 1
         self._next_check = time.perf_counter() + (_CHECK if self._failures == 1 else _RETRY)
         if self._failures <= 3:
-            log.warning("Lost %s: %s", self._target.name, error, exc_info=not isinstance(error, OSError))
+            log.warning("Lost %s: %s", self._target.log_name, error, exc_info=not isinstance(error, OSError))
         if self._failures < 3:
             self._status("waiting", f"Connecting to {self._target.name}...")
         else:
@@ -1050,7 +1129,7 @@ class _Worker(threading.Thread):
             try:
                 reader.close()
             except Exception as error:
-                log.warning("Could not close %s: %s", self._target.name, error)
+                log.warning("Could not close %s: %s", self._target.log_name, error)
 
     def _status(self, state: str, message: str) -> None:
         if self._last_status != (state, message):
@@ -1078,8 +1157,8 @@ class AudioCapture:
     """
 
     def __init__(self, source_id: str, on_block: Callable[[np.ndarray], None],
-                 on_status: Callable[[str, str], None]) -> None:
-        self._arguments = (source_id, on_block, on_status)
+                 on_status: Callable[[str, str], None], microphone: bool = False) -> None:
+        self._arguments = (source_id, on_block, on_status, microphone)
         self._worker: _Worker | None = None
         self._lock = threading.Lock()   # a worker must be running before another thread can stop it
 

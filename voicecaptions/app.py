@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -23,10 +24,11 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 import onnxruntime  # after PySide6, which brings the Visual C++ files that it needs
 
 from . import __version__, pc
-from .audio import AudioCapture, list_sources
+from .audio import AudioCapture, list_microphones, list_sources
 from .events import Caption, Reply, SoundEvent
 from .languages import CAPTION_LANGUAGES
 from .live import LiveTranslation
+from .mic import Microphone
 from .settings import Settings
 from .sounds import CATEGORIES, SoundDetector
 from .speech import LANGUAGES, MISSED, UNCLEAR, UNSURE, SpeechEngine, SpeechPipeline
@@ -61,6 +63,10 @@ SECOND_IS_SLOW = 1.0  # and not at all while the middle of the last answers in t
 REPLY_SECONDS = 7.0   # a typed reply waits this long for its translation, then the person's own words are sent
 TIMES_EVERY = 10.0    # seconds between two messages with the times for a problem report
 
+LAST_WORDS = 55.0         # seconds after the microphone was turned off: the AI can still be starting
+WORDS_LOST = "Your last words were not sent. The speech AI was not ready."
+REST_AFTER = 60_000     # milliseconds after Pause, or after the microphone was turned off: unload the AI
+
 LOOK_AFTER = 10_000     # milliseconds after the start: look for a new version, when the busy start is over
 LOOK_AGAIN = 20 * 3600  # seconds between two looks: once a day, also when the PC starts a bit earlier than yesterday
 STARTED_AFTER = 3000    # milliseconds with an open window: then this version works
@@ -76,6 +82,9 @@ class Bridge(QObject):
     talking = Signal(bool)
     reply = Signal(object)
     update = Signal(object)
+    microphone = Signal(str, str)  # see Microphone.tell
+    own_level = Signal(float)
+    spoken = Signal(str)           # a finished sentence of the person who uses this program
 
 
 class _Words:
@@ -225,6 +234,15 @@ def _middle(numbers: Iterable[float]) -> float:
     return (numbers[half] + numbers[~half]) / 2
 
 
+class _Needs(NamedTuple):
+    """What has to run now. Everything else is unloaded."""
+
+    hears: bool        # captions and sound labels of other people
+    speaks: bool       # the microphone is on
+    speech: bool       # the speech AI
+    translator: bool
+
+
 class Controller:
     """Owns every worker. Slow starts and stops run one at a time on their own
     thread, so the window never freezes and two changes can never overlap."""
@@ -234,6 +252,13 @@ class Controller:
         self.bridge = bridge
         self.settings = copy.deepcopy(settings)
         self.paused = False
+        self._resting = False   # paused for so long that the AI for captions was unloaded
+        self._mic_on = False
+        self._warm = False      # the microphone was on a moment ago, so the speech AI stays
+        self._mic_until = 0.0
+        self._mic_waits = False
+        self._fast = False      # the speech AI had to change to the Fast one
+        self._typing: set[str] = set()   # "keys", "voice"
         self._jobs = ThreadPoolExecutor(max_workers=1, thread_name_prefix="controller")
         self._closing = False
 
@@ -244,6 +269,7 @@ class Controller:
         self._translation_id = 0
         self._translation_status = ("off", "")
         self._detector: SoundDetector | None = None
+        self._microphone: Microphone | None = None
         self._chatbox: VRChatChatbox | None = None
         self._xsoverlay: XSOverlayNotifier | None = None
 
@@ -289,16 +315,39 @@ class Controller:
         self._run(self._start_sounds)
         self._run(self._start_speech)
         self._run(self._start_audio)
-        if self.settings.needs_translator():
+        if self._needs().translator:
             self._restart_translator()
+
+    def _needs(self) -> _Needs:
+        s = self.settings
+        hears = s.captions and not self._resting
+        can_speak = s.speak and s.vrchat
+        speaks = can_speak and self._mic_on
+        translator = s.needs_translator(hears or s.captions and self._translation_status[0] == "downloading")
+        return _Needs(hears, speaks, hears or speaks or can_speak and self._warm, translator)
+
+    def _fit(self, before: _Needs) -> None:
+        """Load what is needed now and was not needed before, and unload the rest."""
+        now = self._needs()
+        if now.translator != before.translator:
+            self._restart_translator()
+        if now.hears != before.hears:
+            self._run(self._start_sounds)
+        if now[:3] != before[:3]:
+            self._run(self._fit_speech)
+        if now.hears != before.hears:
+            self._run(self._start_audio)
 
     def apply(self, settings: Settings) -> None:
         """Use new settings, restarting only the parts that changed."""
+        before = self._needs()
         old, new = self.settings, copy.deepcopy(settings)
         new_languages = old.caption_languages() != new.caption_languages()
         new_sharing = new_languages or (
-            old.vrchat, old.vrchat_captions, old.vrchat_host, old.vrchat_port, old.xs_captions, old.source) != (
-            new.vrchat, new.vrchat_captions, new.vrchat_host, new.vrchat_port, new.xs_captions, new.source)
+            old.vrchat, old.vrchat_captions, old.vrchat_host, old.vrchat_port, old.xs_captions, old.source,
+            old.captions) != (
+            new.vrchat, new.vrchat_captions, new.vrchat_host, new.vrchat_port, new.xs_captions, new.source,
+            new.captions)
         new_chatbox = (new.vrchat, new.vrchat_host, new.vrchat_port) != (old.vrchat, old.vrchat_host, old.vrchat_port)
         dropped: list[_Typed] = []
         with self._reply_lock:
@@ -324,23 +373,26 @@ class Controller:
             reply.stop_waiting()
             # Not from here: this news would overtake older news that is on its way from another thread.
             self._jobs.submit(self.bridge.reply.emit, reply.news)
-        if new_languages or old.source != new.source:
+        if new_languages or old.source != new.source or old.captions != new.captions:
             self._live_words.forget()
         if old.live_translate and not new.live_translate:
             self._live_words.fresh()  # no notice about something that is off
         if new_languages:
             self._jobs.submit(self._give_up)  # not from here, for the same reason
-        needed = new.needs_translator()
-        if needed != old.needs_translator() or (needed and new.safe_graphics != old.safe_graphics):
+        now = self._needs()
+        needed = now.translator
+        if needed != before.translator or (needed and new.safe_graphics != old.safe_graphics):
             self._restart_translator()
         elif needed and (new.caption_languages(), new.reply_languages()) != (
             old.caption_languages(), old.reply_languages()
         ):
             # The same translator goes on, but the window tells its state for each language again.
             self.bridge.status.emit("translation", *self._translation_status)
+        elif not needed and new.needs_translator():
+            self.bridge.status.emit("translation", "off", "")  # it comes with Resume. The window must not wait for it
         if (new.vrchat_captions, new.vrchat_sounds) != (old.vrchat_captions, old.vrchat_sounds):
             self._warn_at = 0.0
-        changed_input = new_languages or old.source != new.source
+        changed_input = new_languages or old.source != new.source or old.captions != new.captions
         if self._xsoverlay and old.xs_captions and (not new.xs_captions or changed_input):
             self._xsoverlay.forget_captions()
         if new_chatbox:
@@ -354,15 +406,21 @@ class Controller:
                 chatbox.forget_captions()  # off means off: also for the words that still wait
         if (new.xs_sounds or new.xs_captions or new.xs_trouble) != (old.xs_sounds or old.xs_captions or old.xs_trouble):
             self._run(self._start_xsoverlay)
-        if new.sounds != old.sounds:
+        if new.sounds != old.sounds or now.hears != before.hears:
             self._run(self._start_sounds)
         elif new.sounds_off != old.sounds_off:
             self._run(self._update_sounds)
+        if new.model != old.model:
+            self._fast = False
         if (new.model, new.safe_graphics) != (old.model, old.safe_graphics):
             self._run(self._start_speech)
-        elif (new.language, new.live) != (old.language, old.live):
+        elif now[:3] != before[:3]:
+            self._run(self._fit_speech)
+        if (new.language, new.live, new.mic_language) != (old.language, old.live, old.mic_language):
             self._run(self._update_speech)
-        if new.source != old.source:
+        if new.mic != old.mic:
+            self._run(self._change_mic)
+        if new.source != old.source or now.hears != before.hears:
             self._run(self._start_audio)
 
     def stop(self) -> None:
@@ -378,6 +436,8 @@ class Controller:
             if self._times_timer:
                 self._times_timer.cancel()
         self._trouble.stop()
+        if microphone := self._microphone:
+            microphone.open = False
         if self._chatbox:
             self._chatbox.forget_captions()
         if self._xsoverlay:
@@ -399,6 +459,8 @@ class Controller:
                 part, message = {
                     self._start_audio: ("audio", "Cannot listen to the sound."),
                     self._start_speech: ("speech", "The speech AI could not start."),
+                    self._fit_speech: ("speech", "The speech AI could not start."),
+                    self._change_mic: ("speech", "The microphone could not start."),
                     self._start_sounds: ("sounds", "Sound labels could not start."),
                 }.get(job, ("outputs", "VRChat or XSOverlay could not be connected."))
                 self.bridge.status.emit(part, "error", message + " Close the program and open it again.")
@@ -406,7 +468,7 @@ class Controller:
         self._jobs.submit(guarded)
 
     def _stop_all(self) -> None:
-        for name in ("_capture", "_pipeline", "_engine", "_translator", "_detector", "_chatbox", "_xsoverlay"):
+        for name in ("_microphone", "_capture", "_pipeline", "_engine", "_translator", "_detector", "_chatbox", "_xsoverlay"):
             self._stop_part(name)
 
     def _stop_part(self, name: str) -> None:
@@ -437,7 +499,7 @@ class Controller:
 
     def _start_sounds(self) -> None:
         self._stop_part("_detector")
-        if self.settings.sounds:
+        if self.settings.sounds and self._needs().hears:
             self._detector = SoundDetector(
                 self.root / "models", self._on_sound, self.settings.sounds_off
             )
@@ -448,30 +510,87 @@ class Controller:
 
     def _start_speech(self) -> None:
         self._trouble.forget("speech")  # a new start is no trouble
-        self._stop_part("_pipeline")
-        self._stop_part("_engine")
+        for name in ("_microphone", "_pipeline", "_engine"):
+            self._stop_part(name)
+        if not self._needs().speech:
+            self.bridge.status.emit("speech", "off", "")
+            return
         s = self.settings
         self._engine = SpeechEngine(
-            self.root, s.model, self._on_speech_status, s.safe_graphics or self._safe,
+            self.root, "fast" if self._fast else s.model, self._on_speech_status, s.safe_graphics or self._safe,
             lambda message: self.bridge.status.emit("notice", "error", message),
         )
         with self._times_lock:
             self._times["speech"].clear()  # they were the times of another AI
         self._engine.took = partial(self._took, "speech")
-        self._pipeline = SpeechPipeline(
-            self._engine, self.root / "models" / "silero_vad.onnx",
-            self._on_caption, self.bridge.talking.emit, s.language, s.live,
-        )
+        self._fit_pipelines()
         # Last: without a pipeline the engine must not run, or its "ok" would hide the error.
         self._engine.start()
 
+    def _fit_speech(self) -> None:
+        if self._needs().speech != (self._engine is not None):
+            self._start_speech()
+        else:
+            self._fit_pipelines()
+
+    def _fit_pipelines(self) -> None:
+        """One speech AI works for other people's voices and for the person's own one."""
+        engine, s = self._engine, self.settings
+        if engine is None:
+            return
+        if not self._needs().hears:
+            self._trouble.forget("speech")
+            self._stop_part("_pipeline")
+        elif self._pipeline is None:
+            self._pipeline = SpeechPipeline(
+                engine, self.root / "models" / "silero_vad.onnx",
+                self._on_caption, self.bridge.talking.emit, s.language, s.live,
+            )
+            if engine.ready:
+                self._trouble.news("speech", True)
+        self._fit_mic()
+
+    def _fit_mic(self) -> None:
+        if self._needs().speaks:
+            if self._microphone is None:
+                s = self.settings
+                self._microphone = Microphone(
+                    self._engine, self.root / "models" / "silero_vad.onnx", s.mic, s.mic_language, s.live,
+                    self.bridge.microphone.emit, self.bridge.spoken.emit,
+                    partial(self.typing, by="voice"), self.bridge.own_level.emit,
+                )
+            self._microphone.listen()
+        elif self._microphone is not None:
+            self._microphone.hush()
+            if self.settings.vrchat and self.settings.speak and not self._microphone.finished():
+                if time.monotonic() < self._mic_until:  # the last words still become text. Other jobs go on
+                    if not self._mic_waits:
+                        self._mic_waits = True
+                        timer = threading.Timer(0.1, self._run, (self._look_at_mic,))
+                        timer.daemon = True
+                        timer.start()
+                    return
+                self.bridge.status.emit("notice", "error", WORDS_LOST)
+            self._stop_part("_microphone")
+
+    def _look_at_mic(self) -> None:
+        self._mic_waits = False
+        self._fit_mic()
+
+    def _change_mic(self) -> None:
+        self._stop_part("_microphone")
+        self._fit_pipelines()
+
     def _update_speech(self) -> None:
+        s = self.settings
         if self._pipeline is not None:
-            self._pipeline.language = self.settings.language
-            self._pipeline.live = self.settings.live
+            self._pipeline.language = s.language
+            self._pipeline.live = s.live
+        if self._microphone is not None:
+            self._microphone.set(s.mic_language, s.live)
 
     def repair_translation(self) -> None:
-        if self.settings.needs_translator():
+        if self._needs().translator:
             self._restart_translator(download=True)
 
     def _restart_translator(self, download: bool = False) -> None:
@@ -494,7 +613,7 @@ class Controller:
         with self._spoken_lock:
             self._second_took.clear()
         self._live_words.fresh()
-        if not settings.needs_translator():
+        if not self._needs().translator:
             status("off", "")
             return
         try:
@@ -507,6 +626,10 @@ class Controller:
 
     def _start_audio(self) -> None:
         self._stop_part("_capture")
+        if not self._needs().hears:
+            self._trouble.forget("audio")
+            self.bridge.status.emit("audio", "off", "")
+            return
         self._capture = AudioCapture(self.settings.source, self._on_block, self._on_audio_status)
         self._capture.start()
 
@@ -515,11 +638,14 @@ class Controller:
 
     def _on_speech_status(self, state: str, message: str) -> None:
         self.bridge.status.emit("speech", state, message)
-        self._trouble.news("speech", state == "ok")
+        if self._needs().hears:
+            self._trouble.news("speech", state == "ok")
         engine = self._engine
+        if engine is not None and engine.fast is True:
+            self._fast = True  # also after a rest: the Best one had trouble on this PC
         if engine is not None and engine.safe and not (self._safe or self.settings.safe_graphics):
             self._safe = True  # the same driver runs the translator
-            if self.settings.needs_translator():
+            if self._needs().translator:
                 self._restart_translator()
         if state != "waiting" and engine is not None:
             self.bridge.status.emit("engine", state, engine.summary)
@@ -583,7 +709,7 @@ class Controller:
             if "en" in line.codes:
                 line.answers["en"] = text
             for output, on in (("vrchat", s.vrchat and s.vrchat_captions), ("xsoverlay", s.xs_captions)):
-                if on and not self._closing:
+                if on and s.captions and not self._closing:
                     self._spoken[output].append(line)
             if len(line.codes) > 1:
                 self._asked.append(line)
@@ -902,12 +1028,33 @@ class Controller:
             if not reply.news.delivered:
                 self.bridge.reply.emit(reply.news)
 
-    def typing(self, on: bool) -> None:
+    def typing(self, on: bool, by: str = "keys") -> None:
+        (self._typing.add if on else self._typing.discard)(by)
         if self._chatbox is not None:
-            self._chatbox.typing(on)
+            self._chatbox.typing(bool(self._typing))
 
     def set_paused(self, paused: bool) -> None:
         self.paused = paused
+        if self._resting and not paused:
+            before, self._resting = self._needs(), False
+            self._fit(before)
+
+    def set_microphone(self, on: bool) -> None:
+        before, self._mic_on = self._needs(), on
+        self._warm = self._warm or on
+        if not on:
+            self._mic_until = time.monotonic() + LAST_WORDS
+        microphone = self._microphone
+        if not on and microphone is not None:
+            microphone.open = False  # at once, also when the thread for slow jobs is busy
+        self._fit(before)
+
+    def rest(self) -> None:
+        """The person has not used a part for a while: give its memory back to the game."""
+        before = self._needs()
+        self._resting = self.paused
+        self._warm = self._mic_on
+        self._fit(before)
 
 
 class _PrivateFormatter(logging.Formatter):
@@ -973,7 +1120,7 @@ def main(root: Path) -> int:
 
     bridge = Bridge()
     controller = Controller(root, settings, bridge)
-    window = CaptionWindow(settings, LANGUAGES, CATEGORIES, list_sources)
+    window = CaptionWindow(settings, LANGUAGES, CATEGORIES, list_sources, list_microphones)
     updater = Updater(root, __version__, bridge.update.emit)
 
     bridge.caption.connect(window.show_caption)
@@ -983,6 +1130,9 @@ def main(root: Path) -> int:
     bridge.talking.connect(window.set_talking)
     bridge.reply.connect(window.show_reply_news)
     bridge.update.connect(window.show_update)
+    bridge.microphone.connect(window.set_microphone)
+    bridge.own_level.connect(window.set_own_level)
+    bridge.spoken.connect(window.hear_own_words)
 
     def save(changed: Settings) -> None:
         try:
@@ -1010,6 +1160,11 @@ def main(root: Path) -> int:
     window.say.connect(controller.say)
     window.typing.connect(controller.typing)
     window.paused.connect(controller.set_paused)
+    window.microphone.connect(controller.set_microphone)
+    rest = QTimer(window, interval=REST_AFTER, singleShot=True)
+    rest.timeout.connect(controller.rest)
+    for signal in (window.paused, window.microphone):
+        signal.connect(lambda _on: rest.start())
 
     started = QTimer(window, interval=STARTED_AFTER, singleShot=True)
     started.timeout.connect(lambda: mark_started(root))

@@ -236,6 +236,11 @@ class SpeechEngine:
         return self._safe
 
     @property
+    def fast(self) -> bool:
+        """Whether the Fast AI runs. It can change to it itself."""
+        return self._model.name == self.MODELS["fast"]
+
+    @property
     def summary(self) -> str:
         """What runs where, for the settings page and for a problem report."""
         name = {file: name for name, file in self.MODELS.items()}[self._model.name].capitalize()
@@ -264,8 +269,10 @@ class SpeechEngine:
             thread.join(5)
 
     def translate(self, audio: np.ndarray, language: str = "auto", detect: bool = True,
-                  timestamps: bool = True) -> Result | None:
+                  timestamps: bool = True, english: bool = True) -> Result | None:
         """Translate up to 30 s of sound to English. Blocks. None if the engine cannot answer now.
+
+        english=False writes the words down in the language in which they are spoken.
 
         detect=False skips measuring the language, which saves about a quarter of the graphics card's work
         when the language is already known. timestamps=False helps when an answer stopped too early, and for
@@ -282,7 +289,7 @@ class SpeechEngine:
                 return None
             begin = time.perf_counter()
             try:
-                answer = self._post(audio, language, detect or language == "auto", timestamps)
+                answer = self._post(audio, language, detect or language == "auto", timestamps, english=english)
             except (OSError, http.client.HTTPException, ValueError) as error:
                 if self._stop.is_set():
                     return None
@@ -309,11 +316,11 @@ class SpeechEngine:
     # ---- requests
 
     def _post(self, audio: np.ndarray, language: str, detect: bool = True, timestamps: bool = True,
-              seconds: float | None = None) -> dict:
+              seconds: float | None = None, english: bool = True) -> dict:
         fields = {
             "response_format": "verbose_json",
             "language": language,
-            "translate": "true",
+            "translate": "true" if english else "false",
             "temperature": "0.0",
             # No second try at a higher temperature: on noise that only makes invented text look trustworthy.
             "temperature_inc": "0.0",
@@ -880,8 +887,11 @@ def _shorten_repeats(text: str) -> tuple[str, bool]:
 
 def _repeats_itself(text: str) -> bool:
     """Whisper's own test for an endless loop: such text can be packed very small."""
-    data = text.encode("utf-8")
-    return len(data) > 80 and len(data) / len(zlib.compress(data)) > 2.4
+    data, enough = text.encode("utf-8"), 80
+    if len(data) > 1.5 * len(text) and len(letters := sorted(set(text))) <= 256:
+        # In Hindi, Thai or Russian each letter has two or three bytes that look alike, so normal text packs small too.
+        data, enough = bytes(map(letters.index, text)), 40
+    return len(data) > enough and len(data) / len(zlib.compress(data)) > 2.4
 
 
 def readable(answer: Result, seconds: float, certainty: float) -> tuple[str, float]:
@@ -944,6 +954,11 @@ class _Job:
     gap: int = 0       # samples before the middle of the longest pause inside, 0 if there is none
 
 
+def count_words(text: str) -> int:
+    """Also for languages that are written without spaces, where about two letters are a word."""
+    return max(len(text.split()), len(re.findall(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff]", text)) // 2)
+
+
 def _longest_gap(speech: Speech) -> int:
     """Where one person may have stopped and another one answered: at least 96 ms, with 0.4 s of sound on each side."""
     begin, longest, middle = None, 2, 0
@@ -975,7 +990,9 @@ class SpeechPipeline:
     _TRIES = 3
 
     def __init__(self, engine: SpeechEngine, vad_path: Path, on_caption: Callable[[Caption], None],
-                 on_talking: Callable[[bool], None], language: str = "auto", live: bool = True) -> None:
+                 on_talking: Callable[[bool], None], language: str = "auto", live: bool = True,
+                 count_words: Callable[[str], int] = lambda text: len(text.split())) -> None:
+        self._count_words = count_words   # of an answer. English ones have spaces, and Japanese left over is no answer
         self.language = language
         self.live = live
         self._engine = engine
@@ -1025,6 +1042,24 @@ class SpeechPipeline:
                 self._hold -= 1
             self._changed.notify_all()
         self._tell_talking()
+
+    def finish(self) -> bool:
+        """No more sound comes: end the open sentence. True while there is still something to do."""
+        with self._changed:
+            ended = self._segmenter.flush()
+            if ended:
+                ended.cut = ended.quiet < Segmenter.PAUSE   # perhaps in the middle of the words
+                self._add_finished(ended)
+            self._hold = 0
+            self._changed.notify_all()
+            return not self._stopped and bool(self._finished or self._working)
+
+    def drop(self) -> None:
+        """The sound broke off: throw the open sentence away. The finished ones stay."""
+        with self._changed:
+            self._segmenter.flush()
+            self._hold = 0
+            self._changed.notify_all()
 
     def stop(self) -> None:
         with self._changed:
@@ -1193,13 +1228,13 @@ class SpeechPipeline:
         begin = time.monotonic()
         thorough = job.kind != "live"
         answer = self._ask_language(job, thorough)
-        if answer and thorough and job.seconds >= 3.5 and len(answer.text.split()) < job.seconds:
+        if answer and thorough and job.seconds >= 3.5 and self._count_words(answer.text) < job.seconds:
             # Under one word per second: Whisper sometimes stops after the first words of a noisy sentence.
             more = self._engine.translate(job.audio, answer.language_code or "auto", detect=False, timestamps=False)
-            if more and len(more.text.split()) > len(answer.text.split()) and not _repeats_itself(more.text):
+            if more and self._count_words(more.text) > self._count_words(answer.text) and not _repeats_itself(more.text):
                 answer = replace(more, language_probability=answer.language_probability,
                                  probabilities=answer.probabilities)
-        if answer and job.gap and self.language not in LANGUAGES and len(answer.text.split()) < 2.5 * job.seconds:
+        if answer and job.gap and self.language not in LANGUAGES and self._count_words(answer.text) < 2.5 * job.seconds:
             answer = self._two_people(job) or answer
         if answer:
             self._cost += 0.3 * (min(time.monotonic() - begin, 3.0) - self._cost)

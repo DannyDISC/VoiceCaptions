@@ -20,6 +20,7 @@ REPLY_CHOICES = (("reply_translate", "reply_language"), ("reply_second", "reply_
 @dataclass
 class Settings:
     # Listening
+    captions: bool = True          # hear other people. Off: for a person who only speaks or types, saves memory
     source: str = "default"        # a Source.id
     language: str = "auto"         # "auto" or a Whisper code such as "de"
     caption_language: str = "en"  # text after a sentence ends
@@ -55,6 +56,12 @@ class Settings:
     reply_third: bool = False        # and a third one; only together with the second
     reply_third_language: str = ""   # "" = not chosen yet
 
+    # Speaking instead of typing. The microphone itself is always off when the program starts
+    speak: bool = False              # show the microphone button
+    speak_send: bool = True          # send each sentence at once; False: put it in the reply box first
+    mic: str = "default"             # "default" or "mic:<name>"
+    mic_language: str = "auto"       # as `language`, for the person's own voice
+
     # XSOverlay pop-ups
     xs_sounds: bool = True
     xs_captions: bool = False
@@ -84,8 +91,10 @@ class Settings:
     def replies_translated(self) -> bool:
         return bool(self.reply_languages())
 
-    def needs_translator(self) -> bool:
-        return self.caption_languages() != ["en"] or self.replies_translated()
+    def needs_translator(self, hears: bool | None = None) -> bool:
+        """hears: whether captions of other people are made now, if that is not only the choice of the person."""
+        hears = self.captions if hears is None else hears
+        return hears and self.caption_languages() != ["en"] or self.replies_translated()
 
     @classmethod
     def load(cls, path: Path) -> "Settings":
