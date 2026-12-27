@@ -57,7 +57,7 @@ class Reply:
     typed: str
     sent: str = ""          # the words that went to VRChat, in the first language; "" while the translator works
     language: str = ""      # English name of the language of `sent`; "" when it is the person's own words
-    failed: bool = False    # the translation did not work, so the person's own words were sent
+    failed: bool = False    # the first language did not work, so the person's own words were sent in its place
     more: tuple[str, ...] = ()     # the same words in the other languages. VRChat got them in brackets
     missing: tuple[str, ...] = ()  # English names of the other languages that did not work
     delivered: bool = True  # False: VRChat was not listening

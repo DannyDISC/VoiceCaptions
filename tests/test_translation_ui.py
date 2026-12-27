@@ -185,12 +185,64 @@ class CaptionLanguages(unittest.TestCase):
         self.assertTrue(w.translation_notice.isHidden())
         self.assertTrue(w.settings_page.translator.isHidden())
 
+    def test_two_caption_languages_say_what_is_missing(self):
+        short = {"checking": "Checking files for {}.", "downloading": "Downloading files for {}.",
+                 "missing": "{} needs files. Open Settings.", "error": "{} is unavailable. Open Settings."}
+        for first, second, name, effect in (
+                ("fr", "en", "French", "Showing English for now."), ("fr", "fr", "French", "Showing English for now."),
+                ("en", "fr", "French", "Showing only English for now."),
+                ("fr", "ko", "the translator", "Showing English for now.")):
+            w = self.make(first, caption_second=True, caption_second_language=second)
+            page = w.settings_page
+            for state, words in short.items():
+                w.set_status("translation", state, "")
+                words = words.format(name)
+                self.assertEqual(w.translation_notice.text(), f"{words[0].upper()}{words[1:]} {effect}")
+                self.assertEqual(page.translation.text(), f"{words[0].upper()}{words[1:]}\n{effect}")
+            w.set_status("translation", "waiting", "")
+            starting = "Starting the translator." if name == "the translator" else "Starting French captions."
+            self.assertEqual(w.translation_notice.text(), f"{starting} {effect}")
+            w.set_status("translation", "ready", "")
+            self.assertTrue(w.translation_notice.isHidden())
+            self.assertEqual(page.translation.text(),
+                             "The translator is ready." if name == "the translator" else "French captions are ready.")
+
+    def test_the_second_language_can_be_the_only_reason_for_the_translator(self):
+        w = self.make("en", caption_second_language="ko")
+        w.open_settings()
+        page = w.settings_page
+        page.switches["caption_second"].click()
+        self.assertIs(w.pages.currentWidget(), page)               # English and Korean: nothing to ask
+        self.assertIn("Checking files for Korean.", w.translation_notice.text())
+        w.set_status("translation", "missing", FILES)
+        app.processEvents()
+        self.assertTrue(page.repair.isVisible())
+        self.assertIn("Hy-MT3", page.translation.text())
+        page.switches["caption_second"].click()                    # off: everything about the translator goes away
+        self.assertTrue(w.translation_notice.isHidden())
+        self.assertTrue(page.translator.isHidden())
+        page.switches["caption_second"].click()
+        w.set_status("translation", "ready", "")
+        page.second.click()
+        w.caption_language_pages["caption_second_language"].rows["en"].click()     # English twice needs no files
+        self.assertTrue(page.translator.isHidden())
+        self.assertEqual(w.settings.needs_translator(), False)
+        page.caption_language.click()
+        w.caption_language_page.rows["fr"].click()
+        self.assertEqual(w.settings.caption_languages(), ["fr", "en"])
+        self.assertIn("Checking files for French.", w.translation_notice.text())
+
     def test_a_new_language_keeps_the_state_of_the_running_translator(self):
         w = self.make("ko")
         w.set_status("translation", "ready", "")
         w._change("caption_language", "fr")        # the same translator does this one: no news will come
         self.assertTrue(w.translation_notice.isHidden())
         self.assertIn("French", w.settings_page.translation.text())
+        w._change("caption_second_language", "ko")
+        w._change("caption_second", True)          # this one too
+        self.assertTrue(w.translation_notice.isHidden())
+        self.assertEqual(w.settings_page.translation.text(), "The translator is ready.")
+        w._change("caption_second", False)
         w._change("caption_language", "en")
         w._change("caption_language", "fr")        # it starts anew
         self.assertIn("Checking", w.translation_notice.text())
@@ -309,8 +361,9 @@ class CaptionLanguages(unittest.TestCase):
         self.assertEqual(w.view.lines(), ["어디에 있어요?", "문 옆에 있어요."])
         self.assertEqual([line.tag for line in w.view._lines], ["German", "French"])
         self.assertEqual(list(w.settings_page.delays), [0.4, 0.5])
-        for line in w.view._lines:
-            glyphs = [glyph for run in line.layout.glyphRuns() for glyph in run.glyphIndexes()]
+        w.show_caption(Caption(3, "Hello!", "German", True, 14, 1, 0.5, second="안녕!"))
+        for layout in (w.view._lines[0].layout, w.view._lines[1].layout, w.view._lines[2].small[0][0]):
+            glyphs = [glyph for run in layout.glyphRuns() for glyph in run.glyphIndexes()]
             self.assertTrue(glyphs)
             self.assertNotIn(0, glyphs, "Missing Korean letters")
 

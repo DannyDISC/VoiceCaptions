@@ -213,6 +213,20 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(FakeServer.made[0].asked[2:],
                          ["reply a", "reply b", "caption a", "caption b", "check a", "check b"])
 
+    def test_the_time_of_each_answer_is_told(self):
+        """For a problem report. A request without an answer says nothing about the usual time."""
+        took = []
+        self.t.took = took.append
+        with self.assertLogs("voicecaptions.translation"):
+            for text in ("Hello", "broken", "slow", "Hello"):
+                self.answer(text)
+            self.assertIsNone(self.answer("I am very late", language="ko"))   # not Korean, but it took its time
+        self.wait_for(lambda: len(took) == 3)
+        self.assertTrue(all(0 < seconds < 0.25 for seconds in took), took)
+        self.t.took = mock.Mock(side_effect=RuntimeError)   # the window is closed
+        self.answer("Hello")
+        self.assertEqual(self.answer("Hello"), "Hello oui")
+
     def test_one_slow_or_broken_request_keeps_the_server(self):
         with self.assertLogs("voicecaptions.translation") as logs:
             for text in ("slow", "broken", "Hello", "slow", "slow"):
@@ -263,6 +277,15 @@ class ServerTests(unittest.TestCase):
         self.assertNotIn("a", FakeServer.made[0].asked)
         self.assertEqual(len(FakeServer.made), 1)
 
+    def test_a_second_language_may_wait_longer(self):
+        lanes = {"caption": translation._LANES["caption"]._replace(wait=0.1), "caption+": translation._LANES["caption+"]}
+        with mock.patch.dict(translation._LANES, lanes), self.assertLogs("voicecaptions.translation"):
+            slow, first, second = self.ask("slow"), self.ask("b", "caption"), mock.Mock()
+            self.assertTrue(self.t.submit("b", "ko", second, "caption", True))
+            self.wait_for(lambda: second.called)
+        first.assert_called_once_with(None)
+        self.assertIn("b", FakeServer.made[0].asked)
+
     def test_an_error_in_a_callback_does_not_stop_the_worker(self):
         self.t.submit("Hello", "fr", mock.Mock(side_effect=RuntimeError), "reply")
         self.assertEqual(self.answer("Hello"), "Hello oui")
@@ -292,10 +315,10 @@ class LaneTests(unittest.TestCase):
 
     def test_limits(self):
         waiting = mock.Mock()
-        for kind, size in (("reply", 8), ("caption", 4)):
+        for kind, size, extra in (("reply", 8, False), ("reply", 8, True), ("caption", 4, False)):
             for _ in range(size):
-                self.assertTrue(self.t.submit("Hello", "en", waiting, kind))
-            self.assertFalse(self.t.submit("More", "en", waiting, kind))
+                self.assertTrue(self.t.submit("Hello", "en", waiting, kind, extra))
+            self.assertFalse(self.t.submit("More", "en", waiting, kind, extra))
         waiting.assert_not_called()
         checks = [mock.Mock() for _ in range(3)]
         for done in checks:
@@ -303,9 +326,23 @@ class LaneTests(unittest.TestCase):
         checks[0].assert_called_once_with(None)  # the oldest makes room
         checks[1].assert_not_called()
         self.t.stop()
-        self.assertEqual(waiting.call_count, 12)
+        self.assertEqual(waiting.call_count, 20)
         for done in checks:
             done.assert_called_once_with(None)
+
+    def test_the_first_language_of_every_line_goes_first(self):
+        gone = []
+        for number in range(6):   # nothing is refused: the oldest second languages make room
+            self.assertTrue(self.t.submit(f"line {number}", "ko", lambda text, n=number: gone.append((n, text)),
+                                          "caption", True))
+        self.assertEqual(gone, [(0, None), (1, None)])
+        for kind, language, extra in (("check", "en", False), ("caption", "fr", False), ("reply", "ko", True),
+                                      ("reply", "ru", False), ("reply", "en", False)):
+            self.assertTrue(self.t.submit("Hello", language, mock.Mock(), kind, extra))
+        self.assertFalse(self.t.submit("Hello", "ko", mock.Mock(), "check", True))
+        order = [(request.kind, request.language) for request in iter(self.t._next, None)]
+        self.assertEqual(order, [("reply", "ru"), ("reply", "en"), ("reply", "ko"), ("caption", "fr"),
+                                 *[("caption", "ko")] * 4, ("check", "en")])
 
     def test_a_lane_can_keep_only_the_newest(self):
         with mock.patch.dict(translation._LANES, live=translation._Lane(1, 2.0, True)):
@@ -463,6 +500,15 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(judge(source, "진짜 웃기더라.", "ko", "caption"), "진짜 웃기더라.  [" + source + "]")
         for kind in ("reply", "check"):
             self.assertEqual(judge(source, "진짜 웃기더라.", "ko", kind), "진짜 웃기더라.")
+
+    def test_the_english_line_beside_strong_words_can_be_taken_off(self):
+        source = "What the fuck was that"
+        softened = judge(source, "C'était quoi", kind="caption")
+        self.assertEqual(softened, f"C'était quoi  [{source}]")
+        self.assertEqual(translation.without_source(source, softened), "C'était quoi")
+        self.assertEqual(translation.public_translation(source, softened), "C'était quoi [fuck]")
+        for source, words in (("Hello", "Salut  [Hello]"), (source, "C'était quoi"), (source, "")):
+            self.assertEqual(translation.without_source(source, words), words)
 
     def test_lines(self):
         source = "Hi everyone!\nI can't hear."

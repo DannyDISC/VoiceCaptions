@@ -47,8 +47,9 @@ def pump(seconds: float = 0.0) -> None:
         time.sleep(0.002)
 
 
-def caption(id: int, text: str, final: bool = True, language: str = "German", started: float = 100.0) -> Caption:
-    return Caption(id, text, language, final, started, 2.0, 0.5)
+def caption(id: int, text: str, final: bool = True, language: str = "German", started: float = 100.0,
+            **second) -> Caption:
+    return Caption(id, text, language, final, started, 2.0, 0.5, **second)
 
 
 def sound(key: str = "fart") -> SoundEvent:
@@ -96,6 +97,31 @@ class WindowCase(unittest.TestCase):
     def click(widget: QWidget) -> None:
         QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
         pump()
+
+    def copied(self, button: QAbstractButton) -> str:
+        """What this button copies. Never touches the person's own clipboard."""
+        texts = []
+        with mock.patch.object(ui.QGuiApplication, "clipboard", lambda: SimpleNamespace(setText=texts.append)):
+            self.click(button)
+        self.assertEqual(len(texts), 1)
+        return texts[0]
+
+    def assert_rows_fit(self, view) -> None:
+        """Every row of every line stays in its column, and nothing covers the next words."""
+        gutter, _, room = view._column()
+        for line, below in zip(view._lines, [*view._lines[1:], None]):
+            bottom = 0.0
+            for layout, place in [(line.layout, 0.0), *line.small]:
+                self.assertGreaterEqual(place, bottom)
+                for index in range(layout.lineCount()):
+                    row = layout.lineAt(index)
+                    self.assertGreaterEqual(row.x(), 0)
+                    self.assertLessEqual(row.x() + row.naturalTextWidth(), room + 1)
+                    bottom = place + row.y() + row.height()
+            bottom += line.top + view._tag_height(line, gutter)
+            self.assertLessEqual(bottom, line.top + line.height + 1)
+            if below:
+                self.assertLessEqual(bottom, below.top)
 
 
 class Captions(WindowCase):
@@ -243,6 +269,163 @@ class Captions(WindowCase):
         _, left, _ = w.view._column()
         for index in range(layout.lineCount()):
             self.assertLessEqual(left + layout.lineAt(index).naturalTextWidth(), w.view.viewport().width())
+
+
+class TwoCaptionLanguages(WindowCase):
+    """The second language comes with the first one, later, or never."""
+
+    BOTH = {"caption_language": "fr", "caption_second": True, "caption_second_language": "ko"}
+
+    def test_both_languages_in_one_place(self):
+        w = self.make(**self.BOTH)
+        self.fill(w, 20)
+        tops = []
+        coming, there = {"second_note": "…"}, {"second": "안녕!"}
+        for text, final, second in (("Hello, where", False, coming), ("Hello!", False, coming),
+                                    ("Salut !", True, coming), ("Salut !", True, there)):
+            w.show_caption(caption(50, text, final, **second))
+            line = w.view._lines[-1]
+            self.assertEqual((line.text, line.live, [words for words, _ in line.notes]),
+                             (text, not final, list(second.values())))
+            tops.append((w.view._y(w.view._lines[-2]), line.height))
+        self.assertEqual(tops, tops[:1] * 4)                       # nothing on the screen moved
+        self.assertEqual(len(w.view._lines), 21)
+        self.assertEqual(len(w.settings_page.delays), 21)          # a sentence counts once
+        w.show_caption(caption(50, "Hello, where", False, second_note="…"))    # a late guess changes nothing
+        self.assertEqual([words for words, _ in w.view._lines[-1].notes], ["안녕!"])
+
+    def test_the_second_one_is_smaller_and_calmer(self):
+        w = self.make(**self.BOTH)
+        colors = []
+        for second in ({"second": "MMMMMM"}, {"second_note": "Korean: not translated"}):
+            w.show_caption(caption(1, "MMMMMM", **second))
+            pump()
+            image = w.view.viewport().grab().toImage()
+            colors.append({image.pixelColor(x, y).name() for x in range(0, image.width(), 1)
+                           for y in range(image.height() - 60, image.height())})
+        self.assertIn(ui.SECOND.lower(), colors[0])
+        self.assertIn(ui.DIM.lower(), colors[1])
+        self.assertNotIn(ui.WARN.lower(), colors[1])               # the first line is good, so it is no alarm
+        for size, second in ((14, 14), (16, 16), (26, 21), (72, 58)):
+            w.view.set_style(size, True)
+            self.assertEqual(w.view._note_font("second").pixelSize(), second)
+            self.assertEqual(w.view._note_font("wait").pixelSize(), second)
+
+    def test_dots_for_words_that_never_come_go_away(self):
+        w = self.make(**self.BOTH)
+        w.show_caption(caption(1, "Salut !", second_note="…"))
+        self.assertTrue(w.view._stale_timer.isActive())
+        w.show_caption(caption(2, "And then", False, second_note="…"))
+        w.show_caption(caption(3, "Oui", second_note="Korean: not translated"))
+        w.show_caption(caption(4, "Non", second_note="…"))
+        for line in w.view._lines[:3]:
+            line.updated -= 2 * ui.STALE
+        height = w.view._lines[0].height
+        w.view._settle_stale()
+        self.assertEqual([[words for words, _ in line.notes] for line in w.view._lines],
+                         [[], [], ["Korean: not translated"], ["…"]])
+        self.assertFalse(any(line.live for line in w.view._lines))
+        self.assertLess(w.view._lines[0].height, height)
+        self.assertTrue(w.view._stale_timer.isActive())            # the last one still waits
+        w.show_caption(caption(4, "Non", second="아니"))
+        w.show_caption(caption(1, "Salut !", second="안녕!"))       # very late, but it still has its place
+        self.assertEqual([words for words, _ in w.view._lines[0].notes], ["안녕!"])
+        w.view._settle_stale()
+        self.assertFalse(w.view._stale_timer.isActive())
+        with mock.patch.object(w.view, "_stale_timer", mock.Mock(isActive=lambda: True)) as timer:
+            w.show_caption(caption(5, "Someone talks", False))
+        timer.start.assert_not_called()                            # or it never ends while people talk
+
+    def test_words_that_were_no_speech_do_not_come_back(self):
+        w = self.make(**self.BOTH)
+        w.show_caption(caption(1, "Thank you.", False))
+        w.view.clear()
+        w.show_caption(caption(1, ""))
+        w.view._undo_clear()
+        self.assertEqual(w.view._lines, [])
+
+    def test_the_first_language_that_fits_is_in_view(self):
+        w = self.make(400, 440, reply_translate=True, reply_language="ko")
+        page = w.reply_language_pages["reply_language"]
+        w.replies_page.pick.emit("reply_language")
+        bar = page.area.verticalScrollBar()
+        pump(0.1)
+        self.assertGreater(bar.value(), 0)              # it opens at the chosen one
+        page.search.setText("a")
+        pump(0.1)
+        self.assertEqual(bar.value(), 0)
+
+    def test_clear_stays_clear(self):
+        w = self.make(**self.BOTH)
+        w.show_caption(caption(1, "Salut !", second_note="…"))
+        w.show_caption(caption(2, "And th", False, second_note="…"))
+        w.view.clear()
+        w.show_caption(caption(1, "Salut !", second="안녕!"))
+        self.assertEqual(w.view.lines(), [])
+        w.view._settle_stale()
+        self.assertFalse(w.view._stale_timer.isActive())
+        w.view._undo_clear()
+        self.assertEqual([(line.text, line.notes) for line in w.view._lines],
+                         [("Salut !", [("안녕!", "second")]), ("And th", [("…", "wait")])])
+        self.assertTrue(w.view._stale_timer.isActive())            # the rest of the second one may never come
+        w.show_caption(caption(2, "Et puis", second="그리고"))
+        self.assertEqual(w.view.lines(), ["Salut !", "Et puis"])
+        w.view.clear()
+        w.view._forget_cleared()
+        w.show_caption(caption(2, "Et puis", second="그리고"))
+        self.assertEqual(w.view.lines(), [])
+
+    def test_it_does_not_move_the_older_lines_that_are_read(self):
+        w = self.make(**self.BOTH)
+        for number in range(1, 40):
+            w.show_caption(caption(number, f"Ligne {number}", second_note="…"))
+        view = w.view
+        view.verticalScrollBar().setValue(view.verticalScrollBar().value() - 300)
+        pump()
+        self.assertFalse(view.following)
+        reading = next(line for line in view._lines if view._y(line) >= 0)
+        y = view._y(reading)
+        for number in (2, 39):                                     # above the place, and below it
+            w.show_caption(caption(number, f"Ligne {number}", second="긴 줄 " * 60))
+            pump()
+            self.assertAlmostEqual(view._y(reading), y, delta=1)
+            self.assertFalse(view.following)
+
+    def test_copy_has_the_words_of_people_only(self):
+        w = self.make(**self.BOTH)
+        for number, second in enumerate(({"second": "안녕!"}, {"second_note": "Korean: not translated"},
+                                         {"second_note": "…"}), 1):
+            w.show_caption(caption(number, "Salut !", **second))
+        copies = []
+        for line in w.view._lines:
+            w.view._select(line)
+            copies.append(self.copied(w.view.copy))
+        self.assertEqual(copies, ["Salut !\n안녕!", "Salut !", "Salut !"])
+
+    def test_long_lines_fit_at_every_width_and_size(self):
+        words = {"fr": "Tu veux voir le nouveau monde avec le grand lac ? C'est mon ami qui l'a créé. " * 3,
+                 "ar": "هل تريد أن ترى العالم الجديد مع البحيرة الكبيرة؟ صديقي صنعه في ثلاثة أشهر. " * 3,
+                 "long": "x" * 300}
+        for width in (400, 900):
+            for size in (14, 26, 72):
+                w = self.make(width, 600, font_size=size, **self.BOTH)
+                for number, (first, second) in enumerate((("fr", "ar"), ("ar", "fr"), ("long", "long")), 1):
+                    w.show_caption(caption(number, words[first], second=words[second]))
+                w.show_caption(caption(9, "Fin", second_note="…"))
+                self.assert_rows_fit(w.view)
+
+    def test_arabic_under_english(self):
+        w = self.make(400, 600, **self.BOTH)
+        w.show_caption(caption(1, "Hi! Where are you from?", second="مرحبا! من أين أنت؟"))
+        line = w.view._lines[0]
+        self.assertEqual(line.layout.lineAt(0).x(), 0)
+        row = line.small[0][0].lineAt(0)
+        places = [row.cursorToX(place) for place in (0, len("مرحبا!"))]
+        first, later = [place[0] if isinstance(place, tuple) else place for place in places]
+        self.assertGreater(first, later)                           # it begins on the right
+        glyphs = [glyph for run in line.small[0][0].glyphRuns() for glyph in run.glyphIndexes()]
+        self.assertTrue(glyphs)
+        self.assertNotIn(0, glyphs, "Missing Arabic letters")
 
 
 class Sounds(WindowCase):
@@ -424,14 +607,7 @@ class Scrolling(WindowCase):
         self.assertTrue(view.copy.isVisible())
         after = view.mapToGlobal(QPoint(0, 0)).y() + port.y() + view._y(line)
         self.assertAlmostEqual(before, after, delta=1)  # the button moved no text
-        copied = []
-        clipboard = SimpleNamespace(setText=copied.append)  # never touch the person's own clipboard
-        original, ui.QGuiApplication = ui.QGuiApplication, SimpleNamespace(clipboard=lambda: clipboard)
-        try:
-            self.click(view.copy)
-        finally:
-            ui.QGuiApplication = original
-        self.assertEqual(copied, [line.text])
+        self.assertEqual(self.copied(view.copy), line.text)
         self.assertEqual(view.copy.text(), "Copied")
         pump(1.6)
         self.assertFalse(view.copy.isVisible())
@@ -650,6 +826,7 @@ class ReplyLines(WindowCase):
     """What happens to a reply while it is translated. The news has the number of its line."""
 
     RUSSIAN = {"reply_translate": True, "reply_language": "ru"}
+    THREE = RUSSIAN | {"reply_second": True, "reply_third": True, "reply_third_language": "ko"}
 
     @staticmethod
     def notes(line) -> list[str]:
@@ -693,24 +870,55 @@ class ReplyLines(WindowCase):
             ["Not translated. Your own words were sent."], ["You typed: two", "Sent in 2 parts"],
             ["Not translated. Your own words were sent.", "Sent in 2 parts"], ["You typed: five"]])
         self.assertEqual([line.tag for line in w.view._lines], ["You", "You", "You", "Not sent"])
-        self.assertTrue(w.view._lines[0].notes[0][1])
-        w.show_reply_news(News(1, "one", "раз", "Russian", second_failed=True))
+        self.assertEqual([role for line in w.view._lines for _, role in line.notes],
+                         ["problem", "note", "note", "problem", "note", "note"])
+        w.show_reply_news(News(1, "one", "раз", "Russian", missing=("English",)))
         w.show_reply_news(News(2, "two", "два", "Russian", delivered=False, parts=3, unsent=2))
         self.assertEqual([self.notes(line) for line in w.view._lines[:2]], [
-            ["The second language did not work. Only the first one was sent.", "You typed: one"],
+            ["English did not work. The rest was sent.", "You typed: one"],
             ["VRChat was turned off here. It got 1 of 3 parts.", "You typed: two"]])
         self.assertEqual([line.tag for line in w.view._lines], ["You", "Partly sent", "You", "Not sent"])
 
-    def test_words_that_are_there_in_brackets_are_not_said_again(self):
-        w = self.make(**self.RUSSIAN, reply_second=True)
-        w._send_reply("Hello there")
-        w.show_reply_news(News(1, "Hello there", "Привет\n(Hello there)", "Russian", meaning="Hi"))
-        self.assertEqual(self.notes(w.view._lines[0]), ["It means: Hi"])
-        w.show_reply_news(News(1, "Hello there", "Привет\n(Hello, you there)", "Russian"))
-        self.assertEqual(self.notes(w.view._lines[0]), ["You typed: Hello there"])
+    def test_every_language_that_failed_is_told(self):
+        w = self.make(**self.THREE)
+        second, note, problem = "second", "note", "problem"
+        first = ("The first language did not work. Your own words were sent in its place.", problem)
+        for number, (news, notes) in enumerate((
+            (dict(sent="раз", more=("one", "하나"), language="Russian"), [("one", second), ("하나", second)]),
+            (dict(sent="раз", more=("one",), language="Russian", missing=("Korean",)),
+             [("one", second), ("Korean did not work. The rest was sent.", problem)]),
+            (dict(sent="раз", language="Russian", missing=("English", "Korean")),
+             [("English and Korean did not work. The rest was sent.", problem), ("You typed: one", note)]),
+            (dict(sent="one", more=("하나",), failed=True), [("하나", second), first]),
+            (dict(sent="one", more=("하나",), failed=True, missing=("English",)),
+             [("하나", second), first, ("English did not work. The rest was sent.", problem)]),
+            (dict(sent="one", failed=True, missing=("English", "Korean")),
+             [("Not translated. Your own words were sent.", problem)]),
+            # Nothing was sent, so nobody needs to know what else did not work.
+            (dict(sent="one", more=("하나",), failed=True, missing=("English",), delivered=False),
+             [("하나", second)])), 1):
+            w._send_reply("one")
+            w.show_reply_news(News(number, "one", **news))
+            line = w.view._lines[-1]
+            self.assertEqual(list(zip(self.notes(line), (role for _, role in line.notes))), notes)
+
+    def test_words_that_are_there_already_are_not_said_again(self):
+        w = self.make(**self.THREE)
+        w._send_reply("Hello  there")
+        for english, typed in (("Hello there", []), ("Hello, you there", ["You typed: Hello there"])):
+            w.show_reply_news(News(1, "Hello  there", "Привет", "Russian", more=(english, "안녕"), meaning="Hi"))
+            self.assertEqual(self.notes(w.view._lines[0]), [english, "안녕", *typed, "It means: Hi"])
         w._send_reply("Привет")     # typed in the first language already
-        w.show_reply_news(News(2, "Привет", "Привет\n(Hello)"))
-        self.assertEqual(self.notes(w.view._lines[1]), [])
+        w.show_reply_news(News(2, "Привет", "Привет", more=("Hello", "안녕")))
+        self.assertEqual(self.notes(w.view._lines[1]), ["Hello", "안녕"])
+
+    def test_copy_has_every_language(self):
+        w = self.make(**self.THREE)
+        w._send_reply("Hi\nWhere are you?")
+        w.show_reply_news(News(1, "Hi\nWhere are you?", "Привет\nГде ты?", "Russian", missing=("Thai",), parts=2,
+                               more=("Hi\nWhere are you?", "안녕"), meaning="Hi. Where are you?"))
+        w.view._select(w.view._lines[0])
+        self.assertEqual(self.copied(w.view.copy), "Привет\nГде ты?\nHi\nWhere are you?\n안녕")
 
     def test_news_does_not_move_the_older_lines_that_are_read(self):
         w = self.make(**self.RUSSIAN)
@@ -756,8 +964,9 @@ class ReplyLines(WindowCase):
     def test_two_directions_in_one_reply(self):
         w = self.make(400, 700, reply_translate=True, reply_language="ar", reply_second=True)
         w._send_reply("Where are you?")
-        w.show_reply_news(News(1, "Where are you?", "أين أنت؟\n(Where are you?)", "Arabic", meaning="أين أنت؟"))
+        w.show_reply_news(News(1, "Where are you?", "أين أنت؟\n(Where are you?)", "Arabic", more=("Where are you?",)))
         line = w.view._lines[0]
+        self.assertEqual(line.small[0][0].lineAt(0).x(), 0)              # English under Arabic begins on the left
         self.assertEqual(line.text, "أين أنت؟\u2028(Where are you?)")     # what is copied has no hidden marks
         layout = line.layout
         self.assertEqual(layout.lineCount(), 2)
@@ -776,19 +985,11 @@ class ReplyLines(WindowCase):
             for size in (14, 26, 72):
                 w = self.make(width, 600, font_size=size, **self.RUSSIAN)
                 w._send_reply("hello " * 80 + "x" * 200)
-                w.show_reply_news(News(1, "hello " * 80 + "x" * 200, words, "Russian", parts=5, meaning="hi " * 200))
+                w.show_reply_news(News(1, "hello " * 80 + "x" * 200, words, "Russian", parts=5, meaning="hi " * 200,
+                                       more=("How are you? " * 30 + "x" * 200, "여러분의 말을 글로 읽어요. " * 20)))
                 w.show_caption(caption(1, "Next."))
-                first, second = w.view._lines
-                _, left, room = w.view._column()
-                bottom = 0.0
-                for layout, place in [(first.layout, 0.0), *first.small]:
-                    self.assertGreaterEqual(place, bottom)
-                    for index in range(layout.lineCount()):
-                        row = layout.lineAt(index)
-                        self.assertLessEqual(row.naturalTextWidth(), room + 1)
-                        bottom = place + row.y() + row.height()
-                above = w.view._tag_height(first, w.view._column()[0])
-                self.assertLessEqual(first.top + above + bottom, second.top)
+                self.assertEqual(len(w.view._lines[0].small), 5)
+                self.assert_rows_fit(w.view)
 
 
 class ReplyLanguages(WindowCase):
@@ -842,6 +1043,54 @@ class ReplyLanguages(WindowCase):
         self.assertEqual(w.reply.language.accessibleName(), "To Russian")
         self.assertEqual(w.settings.reply_language, "ru")
 
+    def test_third_language(self):
+        w = self.make(reply_translate=True, reply_language="ru")
+        page, picker = w.replies_page, w.reply_language_pages["reply_third_language"]
+        self.click(w.reply.language)
+        self.assertEqual([row.isEnabled() for row in (page.third_on, page.third)], [False, False])
+        self.assertIn("First turn on the second", page.third_on.note)
+        self.click(page.second_on)
+        self.assertIn("45 letters", page.third_on.note)
+        self.click(page.third_on)
+        self.assertIs(w.pages.currentWidget(), picker)
+        QTest.keyClick(w, Qt.Key.Key_Escape)            # nothing chosen: it is still off, and says so
+        self.assertIs(w.pages.currentWidget(), page)
+        self.assertEqual((page.third_on.isChecked(), page.third.note), (False, "Not chosen yet"))
+        self.assertEqual(w.settings.reply_languages(), ["ru", "en"])
+        self.click(page.third_on)
+        picker.search.setText("kor")
+        self.click(picker.rows["ko"])
+        self.assertTrue(page.third_on.isChecked())
+        self.assertEqual(w.settings.reply_languages(), ["ru", "en", "ko"])
+        self.assertEqual(w.reply.language.accessibleName(), "To Russian + English + Korean")
+        self.assertEqual(w.reply.language.text(), "To Russian\n+ English + Korean")
+        self.assertEqual(w.settings_page.replies.note, "To Russian + English + Korean")
+        self.click(page.third)
+        self.assertTrue(picker.rows["ko"].isChecked())
+        self.click(picker.rows["en"])
+        self.assertEqual(page.third.note, "English. You chose this language above too, so it is shown once.")
+        self.assertEqual(w.reply.language.accessibleName(), "To Russian + English")
+        self.click(page.second_on)                      # the third one needs the second one
+        self.assertEqual([row.isEnabled() for row in (page.second, page.third_on, page.third)], [False] * 3)
+        self.assertEqual((page.second.note, page.third.note), ("English", "English"))
+        self.assertEqual(w.settings.reply_languages(), ["ru"])
+
+    def test_languages_that_vrchat_shows_badly_have_a_note(self):
+        note = "VRChat may not show this language well."
+        self.assertEqual({ui.CAPTION_LANGUAGES[code] for code in ui.ARABIC_LETTERS}, {
+            "Arabic", "Persian", "Urdu", "Uyghur", "Sindhi", "Pashto", "Central Kurdish", "Arabic Kazakh"})
+        w = self.make(reply_translate=True, reply_language="ar", reply_second=True, reply_third=True,
+                      reply_third_language="fa")
+        for page in w.reply_language_pages.values():
+            self.assertEqual({code for code, row in page.rows.items() if row.note == note}, ui.ARABIC_LETTERS)
+        for page in w.caption_language_pages.values():  # this window shows them well
+            self.assertNotIn(note, [row.note for row in page.rows.values()])
+        page = w.replies_page
+        self.assertEqual([row.note for row in (page.first, page.second, page.third)],
+                         [f"Arabic. {note}", "English", f"Persian. {note}"])
+        w._change("reply_third_language", "ar")
+        self.assertEqual(page.third.note, f"Arabic. {note} You chose this language above too, so it is shown once.")
+
     def test_from_settings_and_back(self):
         w = self.make(reply_translate=True, reply_language="ru")
         w.open_settings()
@@ -884,18 +1133,35 @@ class ReplyLanguages(WindowCase):
         w.reply.edit.setPlainText("a")
         self.assertEqual(w.reply.counter.text(), "1 / 144")
 
+    def test_the_counter_is_the_room_for_one_language(self):
+        w = self.make(reply_translate=True, reply_language="ru", reply_second=True, reply_third_language="ko")
+        for third, room in ((False, 70), (True, 46)):
+            w._change("reply_third", third)
+            languages = len(w.settings.reply_languages())
+            self.assertLessEqual(languages * room + 3 * (languages - 1), 144)     # "\n(" and ")" for each other one
+            for length in (room, room + 1):
+                w.reply.edit.setPlainText("a" * length)
+                notes = re.split(r"\n|  ·  ", w.reply.counter.text())
+                self.assertEqual(notes[:2], [f"{length} / {room}", "before translation"])
+                self.assertEqual(notes[2:], ["May be split"] * (length > room))
+
     def test_nothing_is_cut_off_or_covered_at_any_width(self):
-        longest = sorted(ui.CAPTION_LANGUAGES, key=lambda code: len(ui.CAPTION_LANGUAGES[code]))[-2:]
-        for choice in ({}, {"reply_translate": True, "reply_language": "ru", "reply_second": True},
-                       {"reply_translate": True, "reply_language": longest[0], "reply_second": True,
-                        "reply_second_language": longest[1]}):
-            w = self.make(**choice)
+        longest = sorted(ui.CAPTION_LANGUAGES, key=lambda code: len(ui.CAPTION_LANGUAGES[code]))[-3:]
+        for codes in ((), ("ru", "en"), longest[1:], ("ru", "en", "ko"), longest):
+            w = self.make(reply_translate=bool(codes), reply_second=len(codes) > 1, reply_third=len(codes) > 2,
+                          **dict(zip(("reply_language", "reply_second_language", "reply_third_language"), codes)))
+            self.assertEqual(len(w.settings.reply_languages()), len(codes))
             bar = w.reply
             for text in ("", "Hello! " * 25):
                 bar.edit.setPlainText(text)
                 for width in range(400, 1100, 25):
                     w.resize(width, 440)
                     pump()
+                    names = [ui.CAPTION_LANGUAGES[code] for code in codes]
+                    whole = f"To {' + '.join(names)}" if names else "Translate: off"
+                    self.assertEqual(bar.language.accessibleName(), whole)
+                    if bar.language.text() != whole.replace(" + ", "\n+ ", 1):
+                        self.assertEqual((bar.language.text(), codes), (f"To {names[0]}\n+ 2 languages", longest))
                     parts = (bar.language, bar.edit, bar.counter, bar.button)
                     for part in parts:
                         self.assertGreaterEqual(part.width(), 1 if part is bar.edit else part.sizeHint().width(), width)
@@ -1277,11 +1543,86 @@ class SettingsPages(WindowCase):
             self.assertEqual(getattr(w.settings, name), not before, name)
             self.assertEqual(len(w.changes), count + 1, name)
             self.assertIs(w.changes[-1], w.settings)
+            # English and English says nothing new, so this one also asks for the language.
+            asks = name == "caption_second"
+            self.assertIs(w.pages.currentWidget(), w.caption_language_pages["caption_second_language"] if asks else
+                          w.settings_page, name)
+            w.pages.setCurrentWidget(w.settings_page)
             row.click()
             self.assertEqual(getattr(w.settings, name), before, name)
+            self.assertIs(w.pages.currentWidget(), w.settings_page, name)
         self.assertEqual(set(w.settings_page.switches), {
-            "live", "safe_graphics", "on_top", "show_language", "vrchat", "vrchat_captions", "vrchat_sounds", "sounds",
-            "xs_sounds", "xs_captions", "check_updates"})
+            "caption_second", "live", "safe_graphics", "on_top", "show_language", "vrchat", "vrchat_captions",
+            "vrchat_sounds", "sounds", "xs_sounds", "xs_captions", "check_updates"})
+
+    def test_second_caption_language(self):
+        w = self.make()
+        w.open_settings()
+        page, picker = w.settings_page, w.caption_language_pages["caption_second_language"]
+        self.assertFalse(page.switches["caption_second"].isChecked())
+        self.assertFalse(page.second.isEnabled())
+        page.switches["caption_second"].click()
+        self.assertIs(w.pages.currentWidget(), picker)
+        QTest.keyClick(w, Qt.Key.Key_Escape)            # the same language twice makes no sense, and the row says so
+        self.assertIs(w.pages.currentWidget(), page)
+        self.assertEqual(page.second.note, "English. You chose this language above too, so it is shown once.")
+        self.assertEqual(w.settings.caption_languages(), ["en"])
+        page.second.click()
+        self.assertTrue(picker.rows["en"].isChecked())
+        self.click(picker.rows["ko"])
+        self.assertIs(w.pages.currentWidget(), page)
+        self.assertEqual((page.second.note, page.caption_language.note), ("Korean", "English"))
+        self.assertEqual(w.settings.caption_languages(), ["en", "ko"])
+        for name, code in (("caption_language", "fr"), ("caption_second_language", "en")):
+            w._change(name, code)
+        for _ in range(2):                              # French and English: off and on asks nothing
+            page.switches["caption_second"].click()
+            self.assertIs(w.pages.currentWidget(), page)
+        self.assertEqual(w.settings.caption_languages(), ["fr", "en"])
+
+    def test_the_warning_names_the_languages_that_are_sent(self):
+        note = "VRChat may not show this language well."
+        out = "is left out when it comes late or does not fit."
+        english = "If translation fails, English stays out of the chatbox."
+        w = self.make(source="app:VRChat.exe")
+        for first, second, words in (
+                ("en", "", ""), ("fr", "", f" Sends French. {english}"), ("ar", "", f" Sends Arabic. {note} {english}"),
+                ("fr", "en", f" Sends French and English. English {out}"),
+                ("fr", "ko", f" Sends French and Korean. Korean {out} {english}"),
+                ("en", "ur", f" Sends English and Urdu. Urdu: {note} Urdu {out}")):
+            for name, value in (("caption_language", first), ("caption_second", bool(second)),
+                                ("caption_second_language", second or "ko")):
+                w._change(name, value)
+            self.assertEqual(w.settings_page.switches["vrchat_captions"].note,
+                             f"Everyone near you can read this.{words}")
+
+    def test_every_row_shows_all_its_words(self):
+        w = self.make(400, 600, caption_language="ar", caption_second=True, caption_second_language="ar",
+                      reply_translate=True, reply_language="ur", reply_second=True, reply_second_language="ur",
+                      reply_third=True, reply_third_language="ur")
+        for page in (w.settings_page, w.replies_page, *w.reply_language_pages.values(),
+                     *w.caption_language_pages.values()):
+            w.pages.setCurrentWidget(page)
+            for width in (400, 900, 400):
+                w.resize(width, 600)
+                pump(0.05)
+                self.assertLessEqual(page.content.width(), page.area.viewport().width())
+                # As high as its words need at this width, or there is empty room at the end after a resize.
+                self.assertEqual(page.content.height(), max(page.column.heightForWidth(page.content.width()),
+                                                            page.area.viewport().height()), (width, page))
+                for row in page.content.findChildren(ui.Row):
+                    if row.isVisible():
+                        self.assertGreaterEqual(row.height(), row.heightForWidth(row.width()), (width, row.title))
+
+    def test_the_words_are_in_the_middle_of_their_row(self):
+        w = self.make(400, 600, reply_translate=True, reply_language="ru")
+        w._pick_reply_language("reply_language")    # the row of the chosen language has a frame, this one has none
+        pump(0.05)
+        row = w.reply_language_pages["reply_language"].rows["ar"]
+        image = row.grab().toImage()
+        drawn = [y for y in range(image.height()) if any(image.pixelColor(x, y).lightness() > 120
+                                                         for x in range(sum(row._sides()), image.width() - 20))]
+        self.assertAlmostEqual(drawn[0], image.height() - 1 - drawn[-1], delta=6 * image.devicePixelRatio())
 
     def test_sound_categories(self):
         w = self.make(sounds_off=["dog"])
@@ -1305,12 +1646,15 @@ class SettingsPages(WindowCase):
         w.set_status("engine", "ok", "Speech AI: Fast")
         for number, delay in enumerate((0.4, 0.6, 3.0)):
             w.show_caption(Caption(number, "secret words", "German", True, 100.0, 2.0, delay))
-        copied = []
-        clipboard = SimpleNamespace(setText=copied.append)  # never touch the person's own clipboard
-        with mock.patch.object(ui, "QGuiApplication", SimpleNamespace(clipboard=lambda: clipboard)):
-            w.settings_page.copy_pc.click()
-        self.assertEqual(copied, ["Voice Captions 1.1\nGraphics card: X\nSpeech AI: Fast\nUsual delay: 0.6 seconds"])
+        info = "Voice Captions 1.1\nGraphics card: X\nSpeech AI: Fast\nUsual delay: 0.6 seconds"
+        self.assertEqual(self.copied(w.settings_page.copy_pc), info)
         self.assertEqual(w.settings_page.copy_pc.text(), "Copied")
+        for speech in ("0.52", "0.42"):                             # the newest numbers count
+            times = f"Usual times: speech {speech} s, translation 0.11 s. Second language missing in 3 of 120 lines."
+            w.set_status("times", "ok", times)
+        self.assertEqual(self.copied(w.settings_page.copy_pc), f"{info}\n{times}")
+        self.assertEqual(w.status.words.text(), "Starting")         # it is no news for the main page
+        self.assertEqual(w.banner.text(), "")
 
     def test_text_size(self):
         w = self.make(font_size=26)
@@ -1467,14 +1811,15 @@ class Window(WindowCase):
     def test_everything_to_click_is_large_enough(self):
         for size in ((420, 700), (900, 600), (400, 440)):
             w = self.make(*size, reply_translate=True, reply_language="mn", reply_second=True,
-                          reply_second_language="nn")
+                          reply_second_language="nn", reply_third=True, reply_third_language="ar",
+                          caption_second=True, caption_second_language="ko")
             self.fill(w, 30)
             w.view.verticalScrollBar().setValue(0)
             w.set_status("translation", "missing", "Files are missing.")
             w.show_update(SimpleNamespace(state="available", version="10.20.30-dev", notes="New.", size=1, percent=0,
                                           message="", asked=False))
             for page in (w._main, w.settings_page, w.source_page, w.language_page, w.replies_page, w.notes_page,
-                         w.reply_language_pages["reply_language"]):
+                         w.reply_language_pages["reply_language"], w.caption_language_pages["caption_second_language"]):
                 if page is w.source_page:
                     w._open_sources()
                 w.pages.setCurrentWidget(page)
@@ -1498,8 +1843,10 @@ class Window(WindowCase):
         def contrast(a: str, b: str) -> float:
             high, low = sorted((light(a), light(b)), reverse=True)
             return (high + 0.05) / (low + 0.05)
-        pairs = [(c, ui.BACKGROUND) for c in (ui.TEXT, ui.LIVE, ui.ACCENT, ui.YOU, ui.DIM, ui.GOOD, ui.WARN)]
+        pairs = [(c, ui.BACKGROUND) for c in (ui.TEXT, ui.LIVE, ui.ACCENT, ui.YOU, ui.DIM, ui.GOOD, ui.WARN,
+                                              ui.SECOND)]
         pairs += [(ui.TEXT, ui.BAD_BACK), (ui.TEXT, ui.WARN_BACK), ("#FFDC8A", ui.WARN_BACK), (ui.TEXT, ui.RAISED),
+                  (ui.SECOND, ui.RAISED),
                   (ui.TEXT, ui.NEWS_BACK),
                   (ui.DIM, ui.SURFACE), (ui.WARN, ui.SURFACE), (ui.ON_ACCENT, ui.ACCENT)]
         for front, back in pairs:
@@ -1508,7 +1855,8 @@ class Window(WindowCase):
     def test_only_allowed_imports(self):
         source = (ROOT / "voicecaptions" / "ui.py").read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r"^from (PySide6\.\w+|\.\w+) import", source, re.M)),
-                         {"PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", ".events", ".settings"})
+                         {"PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", ".events", ".languages",
+                          ".settings"})
         self.assertIn("if TYPE_CHECKING:\n    from .updater import", source.replace("\r\n", "\n"))
 
 

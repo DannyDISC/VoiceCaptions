@@ -211,6 +211,7 @@ class SpeechEngine:
         self._worked = False        # it was ready at least once, so this PC can do it
         self._on_status = on_status
         self._on_note = on_note
+        self.took: Callable[[float], None] = lambda seconds: None  # hears how long each request took
         self._ready = threading.Event()
         self._stop = threading.Event()
         self._request = threading.Lock()
@@ -271,6 +272,7 @@ class SpeechEngine:
         with self._request:
             if not self.ready:
                 return None
+            begin = time.perf_counter()
             try:
                 answer = self._post(audio, language, detect or language == "auto", timestamps)
             except (OSError, http.client.HTTPException, ValueError) as error:
@@ -293,6 +295,8 @@ class SpeechEngine:
                     self._kill()
                 return None
             self._refused = 0
+            seconds = time.perf_counter() - begin
+        self.took(seconds)
         return _read_answer(answer, language)
 
     # ---- requests

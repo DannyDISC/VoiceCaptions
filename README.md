@@ -1,10 +1,11 @@
 # Voice Captions
 
 Live captions for any voice on your PC, plus labels for sounds such as burps, farts and laughs.
-It works with VRChat, Discord, YouTube, games and other programs. You can type replies for VRChat, also in another language.
+It works with VRChat, Discord, YouTube, games and other programs. Captions can have two languages.
+You can type replies for VRChat, also in up to three other languages at once.
 The speech AI and the translator run on your own PC. Sound and captions stay there, unless you turn on sharing captions with VRChat.
 
-> **This is a dev version (1.3.0-dev), not a finished program.** Until now it ran on only two PCs: one with
+> **This is a dev version (1.4.0-dev), not a finished program.** Until now it ran on only two PCs: one with
 > AMD Radeon RX 7900 XT, AMD Ryzen 7 7800X3D and Windows 11, and the PC of a tester with **NVIDIA GeForce RTX 4090** and a modern
 > **Intel** processor. Others should work, but **nobody has tested them yet**.
 > If you try it, please [tell us how it went](#help-to-test).
@@ -46,17 +47,21 @@ For another language, the app checks its files. If anything is missing, look in 
 The first download is about 1.38 GB. It can continue after an interruption. Captions and [replies](#translate-your-replies) use the same files.
 Keep the small engine ZIP so the app can repair missing translator files offline.
 
+**Two languages at once:** turn on **Settings > Also show a second language** and choose one under it. It stands under each finished
+line, a little smaller. You see fewer lines then. English as the second language is no extra work for your PC. Another one gives
+the graphics card more work. When it is busy, the second language comes later or is missing.
+
 Dim words can appear in English while someone is speaking. The finished line changes to your language.
 If translation fails, the English words stay visible. XSOverlay can show those words if you enable captions.
 The VRChat chatbox gets finished translations only when you enable sharing.
-If you chose another language and translation fails, the English fallback stays out of VRChat.
+The English words of a failed translation stay out of it, unless you chose English as one of your languages.
 For common swear words, the app also shows the original English line in brackets if the translator softened it.
 The chatbox gets the translation and the original swear words. The model can still miss some expressions.
 
 Translation is experimental. It uses the English caption even when a person already speaks your chosen language.
 A name, a number or slang can come out wrong. A language being listed does not mean it has been tested.
 In a short text test, the translator alone used about 1.7 GB of extra graphics memory on a Radeon RX 7900 XT.
-It runs only while captions or replies need it. To stop it, switch captions back to English and turn off **Translate my replies**.
+It runs only while captions or replies need it. To stop it, use only English for captions and turn off **Translate my replies**.
 
 ## Use it in VRChat
 
@@ -73,24 +78,35 @@ unless you choose **VRChat** in **What to listen to**.
 The words show above your head, like your own message. Swear words and wrong translations are sent too.
 **Ask the people first.** VRChat's rules or the law in your country can forbid sharing what they say.
 
+With two caption languages, the second one comes in brackets under the first. VRChat gets it only when there is
+room and when it comes within 2 seconds. When people talk fast, it is often left out, because the first language is more important.
+
 ## Translate your replies
 
-You type in your own language, and the VRChat chatbox shows your words in another one. This is off until you turn it on.
+You type in your own language, and the VRChat chatbox shows your words in one, two or three others. This is off until you turn it on.
 
 1. Press **Translate: off** at the reply box. Turn on **Translate my replies** and choose a language, for example **Russian**.
-2. If you like, turn on **Also show a second language**, for example English. It comes in brackets under the first one,
-   so more people understand you.
+2. If you like, turn on **Also show a second language**, for example English, and then **Also show a third language**.
+   They come in brackets under the first one, so more people understand you.
 3. Type and press Enter. The first time, the translator needs its files: see [Choose a caption language](#choose-a-caption-language).
 
 | You see | It means |
 |---|---|
 | **Translating** | The translator is still working. Nothing was sent yet. |
-| **You typed** | Your own words. The line above it is what was sent to VRChat. |
-| **It means** | The sent words, translated back to your caption language. So you can notice a wrong translation. |
+| **You typed** | Your own words. The green words above them were sent to VRChat. |
+| **It means** | The sent words of the first language, translated back to your caption language. So you can notice a wrong translation. |
 | **Not translated. Your own words were sent.** | The translation did not work, or it took longer than 7 seconds. |
-| **The second language did not work.** | Only the first language was sent. |
+| **Korean did not work. The rest was sent.** | Only this language is missing. |
+| **The first language did not work. Your own words were sent in its place.** | The other languages were sent too, under your own words. |
 | **Sent in 2 parts** | It was too long for one message. The parts show one after the other. |
 | **Partly sent** | VRChat was turned off in Settings while a long message was sent. |
+
+**Short messages are best.** One VRChat message has room for 144 letters. For three languages in one message, type up to
+about 45 letters, for two up to about 70. A longer text is sent in parts, often 2 or 3, one after the other.
+Shared captions of other people wait at least 8 seconds after your message, so some of them can be missing.
+
+**Languages in Arabic letters look broken in the VRChat chatbox**, for example Arabic, Persian and Urdu.
+The program shows a note at these languages. In its own window they look right.
 
 **Translations can be wrong.** A sentence can get another meaning, or sound rude. **It means** shows many mistakes, but not all.
 Short, simple sentences without slang work best. Languages that few people speak come out wrong more often, even in easy sentences.
@@ -103,6 +119,7 @@ Short, simple sentences without slang work best. Languages that few people speak
 
 Do not minimise the window, or XSOverlay may not be able to show it.
 Sounds also show as a small pop-up in VR. You can turn that off in Settings.
+Pop-ups for captions have the second language only when it is ready in half a second.
 
 **If VR gets slow:** Settings > AI size > **Fast**. It uses about 1 GB of graphics memory, not 4 GB.
 
@@ -134,6 +151,8 @@ Your settings and the big AI files stay.
 |---|---|
 | Dim words | The person is still talking. The words can change. |
 | White words | The sentence is finished. |
+| Smaller words under them | The same sentence in your second language. A dim **…** means that it still comes. |
+| **Korean: not translated** | The second language did not work for this sentence. |
 | **(?)** | The AI is not sure. This may be wrong. |
 | **(speech not clear)** | Someone talked, but the AI could not understand it. |
 | **(some words were missed)** | Some speech could not be translated. |
@@ -178,7 +197,8 @@ Every report helps, also "it works". We most need **NVIDIA RTX 30 and 50**, **In
 Do you speak another language? Then please tell us which translations are wrong.
 
 1. In the program, open **Settings**, go to **About** at the end, and press **Copy PC info**.
-   It has your Windows, processor, graphics card, driver and AI size. It has no names and no captions.
+   It has your Windows, processor, graphics card, driver and AI size, and the usual times of speech and translation (only numbers).
+   It has no names and no captions. Use the program for some minutes first, so that it knows the times.
    If the program does not open, write down your processor and graphics card.
 2. On GitHub, open **Issues > New issue > Test report**, paste it, and say what was good and what was wrong.
    Everyone on the internet can read your report.

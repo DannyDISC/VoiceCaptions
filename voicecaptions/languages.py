@@ -24,3 +24,6 @@ CAPTION_LANGUAGES = {
     "ckb": "Central Kurdish", "mn-Cyrl": "Cyrillic Mongolian", "ga": "Irish", "ps": "Pashto",
     "gd": "Scottish Gaelic", "ne": "Nepali",
 }
+
+# The translator writes these in Arabic letters. VRChat shows such letters broken.
+ARABIC_LETTERS = frozenset(("ar", "fa", "ur", "ug", "sd", "ps", "ckb", "kk"))

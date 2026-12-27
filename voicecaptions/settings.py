@@ -10,7 +10,8 @@ from pathlib import Path
 from .languages import CAPTION_LANGUAGES
 
 
-# The switch and the language of each choice, the first one first. One more language is one more pair here.
+# The switch and the language of each choice, the first one first. One more needs its
+# two fields below and its texts in ui.py.
 CAPTION_CHOICES = (("", "caption_language"), ("caption_second", "caption_second_language"))
 REPLY_CHOICES = (("reply_translate", "reply_language"), ("reply_second", "reply_second_language"),
                  ("reply_third", "reply_third_language"))
@@ -63,7 +64,7 @@ class Settings:
     ignored_update: str = ""         # the version that the person does not want, "1.4.0-dev"
 
     def _languages(self, choices: tuple[tuple[str, str], ...]) -> list[str]:
-        """The codes that count, never the same twice. The first switch that is off, or that has no language, ends it."""
+        """The codes that count, never the same twice. The first switch that is off or has no language ends it."""
         codes: list[str] = []
         for switch, name in choices:
             if switch and not getattr(self, switch) or not getattr(self, name):

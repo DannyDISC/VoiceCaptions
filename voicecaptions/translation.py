@@ -39,7 +39,7 @@ class _Lane(NamedTuple):
 # The words are already on the screen while they wait, so a slow graphics card gets time to finish.
 _LANES = {
     "reply": _Lane(8, 6.0),         # what the person typed: someone waits for it
-    "reply+": _Lane(16, 6.0),       # the same in the other languages
+    "reply+": _Lane(8, 6.0),        # the same in a third language
     "caption": _Lane(4, 5.0),
     "caption+": _Lane(4, 8.0, True),  # a finished line in the second language: never before the first one of any line
     "check": _Lane(2, 10.0, True),  # a sent reply, translated back
@@ -314,6 +314,7 @@ class Translator:
         self._ready = False
         self._wake = threading.Condition()  # guards the lanes, _ready and _process
         self._lanes: dict[str, deque[_Request]] = {kind: deque() for kind in _LANES}
+        self.took: Callable[[float], None] = lambda seconds: None  # hears how long each request took
         self._thread: threading.Thread | None = None
         self._process: subprocess.Popen | None = None
         self._key = ""
@@ -431,7 +432,7 @@ class Translator:
             self._stop.wait(failures)
 
     @staticmethod
-    def _complete(done: Callable, result: str | None) -> None:
+    def _complete(done: Callable, result: str | float | None) -> None:
         try:
             done(result)
         except Exception:
@@ -549,10 +550,12 @@ class Translator:
             request = self._next()
             if request is None:
                 continue
-            result = None
+            result = seconds = None
             try:
                 if time.monotonic() - request.since <= _LANES[request.lane].wait:
+                    begin = time.perf_counter()
                     result = self._translate(request.text, request.language, request.kind)
+                    seconds = time.perf_counter() - begin
                     bad = 0
             except Exception as error:
                 bad += 1
@@ -561,6 +564,8 @@ class Translator:
             finally:
                 self._complete(request.done, None if self._stop.is_set() else result)
                 del request, result
+            if seconds is not None:
+                self._complete(self.took, seconds)
             # One slow answer is no reason for a new server, which would take many seconds.
             if bad and (bad >= _BAD_IN_A_ROW or not self._alive(process)):
                 raise ConnectionError

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import io
 import os
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -255,6 +257,52 @@ class GuidedRepairTest(unittest.TestCase):
         self.assertEqual(self.request.call_count, 2)
         self.assertEqual(self.target.read_bytes(), b"good")
 
+
+class LibraryTest(unittest.TestCase):
+    """The build of the folder python, with small stand-ins and never in the real folder."""
+
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.source, self.runtime = self.root / "source", self.root / "python"
+        for name, text in {
+            "vc_simple.py": "WORDS = frozenset({'one', 'two', 'three'})\nHOME = __file__\n",
+            "vc_pack/__init__.py": "", "vc_pack/Zebra.py": "NUMBER = 1\n", "vc_pack/inner.py": "from . import Zebra\n",
+            "test/vc_wrong.py": "", "vc_pack/test/vc_wrong.py": "", "site-packages/vc_wrong.py": "", "vc_pack/note.txt": "",
+        }.items():
+            path = self.source / "Lib" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        (self.source / "DLLs").mkdir()
+        for name in ("python.exe", "python312.dll", "python3.dll", "vcruntime140.dll", "vcruntime140_1.dll", "LICENSE.txt",
+                     "DLLs/select.pyd", "DLLs/_testcapi.pyd", "DLLs/tcl86t.dll"):
+            (self.source / name).write_bytes(name.encode())
+
+    def build(self, year: int) -> dict[str, bytes]:
+        now = time.struct_time((year, 12, 27, 13, 14, 15, 0, 1, 0))
+        with (mock.patch.object(make_exe, "RUNTIME", self.runtime), mock.patch.object(sys, "base_prefix", str(self.source)),
+              mock.patch.object(time, "localtime", return_value=now)):
+            make_exe.make_runtime()
+        return {path.relative_to(self.runtime).as_posix(): path.read_bytes() for path in self.runtime.rglob("*")}
+
+    def test_two_builds_give_the_same_files(self) -> None:
+        first, second = self.build(2026), self.build(2031)
+        self.assertEqual({name: digest(data) for name, data in first.items()},
+                         {name: digest(data) for name, data in second.items()})
+        self.assertEqual(set(first), {"python.exe", "python312.dll", "python3.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+                                      "LICENSE.txt", "select.pyd", "python312.zip", "python312._pth"})
+        with zipfile.ZipFile(self.runtime / "python312.zip") as library:
+            self.assertEqual(library.namelist(),
+                             ["vc_pack/__init__.pyc", "vc_pack/inner.pyc", "vc_pack/Zebra.pyc", "vc_simple.pyc"])
+            for info in library.infolist():
+                self.assertEqual((info.date_time, info.compress_type), ((1980, 1, 1, 0, 0, 0), zipfile.ZIP_DEFLATED))
+
+    def test_python_imports_from_the_library(self) -> None:
+        self.build(2026)
+        library = str(self.runtime / "python312.zip")
+        with mock.patch.dict(sys.modules), mock.patch.object(sys, "path", [library, *sys.path]):
+            simple, inner = importlib.import_module("vc_simple"), importlib.import_module("vc_pack.inner")
+        self.assertEqual((simple.WORDS, simple.HOME), ({"one", "two", "three"}, str(Path(library, "vc_simple.pyc"))))
+        self.assertEqual(inner.Zebra.NUMBER, 1)
 
 
 class MessageTest(unittest.TestCase):

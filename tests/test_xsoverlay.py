@@ -244,6 +244,36 @@ class Connection(unittest.TestCase):
         self.assertEqual((first["title"], first["content"]), ("German", "One."))
         self.assertEqual((second["title"], second["content"]), ("German, French", "Two.\n😂 Laugh\nThree.\nAnd four."))
 
+    def test_a_second_language_has_its_own_row_while_nothing_else_waits(self):
+        server = self.server()
+        notifier = self.notifier(server.port)
+        self.assertTrue(wait_for(lambda: "ok" in self.states()))
+        with mock.patch.multiple(xsoverlay, MIN_READING=0.1, MAX_READING=0.1):
+            notifier.caption("German", "Salut !", "안녕!")
+            self.assertTrue(wait_for(server.messages))
+            with notifier._wake:   # both wait for the next pop-up
+                notifier.caption("German", "Un", "하나")
+                notifier.caption("French", "Deux", "둘")
+            self.assertTrue(wait_for(lambda: len(server.messages()) == 2))
+            with notifier._wake:
+                notifier.caption("German", "Trois", "셋")
+                notifier.notify("😂 Laugh", "", 2)
+            self.assertTrue(wait_for(lambda: len(server.messages()) == 3))
+        texts = [json.loads(m["jsonData"])["content"] for _, m in server.messages()]
+        self.assertEqual(texts, ["Salut !\n안녕!", "Un\nDeux", "Trois\n😂 Laugh"])
+
+    def test_time_to_read_one_of_two_languages(self):
+        with mock.patch.object(xsoverlay.threading, "Thread"):
+            notifier = XSOverlayNotifier(lambda *_: None)
+        notifier._connected = True
+        for first, second, letters in (("Salut ! " * 9, "안녕! " * 5, 72), ("안녕! " * 5, "Salut ! " * 9, 72)):
+            notifier.caption("German", first, second)
+            _, text, seconds = notifier._next(0)
+            self.assertEqual(text, f"{first}\n{second}")
+            self.assertAlmostEqual(seconds, 1.5 + letters / xsoverlay.READING_SPEED)
+        notifier.caption("German", "a " * 100, "b " * 150)   # no room for both in one pop-up
+        self.assertEqual(notifier._next(0)[1], "a " * 100)
+
     def test_too_many_waiting_words_show_that_some_are_missing(self):
         server = self.server()
         notifier = self.notifier(server.port)

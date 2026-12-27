@@ -1,5 +1,6 @@
 """The packets are read back here byte by byte with the rules of OSC 1.0, not with the code under test."""
 
+import random
 import socket
 import struct
 import sys
@@ -148,6 +149,26 @@ class Text(unittest.TestCase):
         lines = compose("1\n2\n3\n4\n5", "6\n7\n8\n9\n10")   # 10 lines, VRChat shows 9
         self.assertEqual(lines, ["1\n2\n3\n4\n5", "(6\n7\n8\n9\n10)"])
 
+    def test_three_languages(self):
+        self.assertEqual(compose("Привет", "Hello", "안녕"), ["Привет\n(Hello)\n(안녕)"])
+        self.assertEqual(compose("Привет", "", " "), ["Привет"])
+        a, b, c = "a" * 80, "b" * 40, "c" * 40
+        self.assertEqual(compose(a, b, c), [f"{a}\n({b})", f"({c})"], "as many as fit stand together")
+        self.assertEqual(compose(a, c * 2, b), [a, f"({c}{c})\n({b})"])
+        long = " ".join(["word"] * 60)   # it does not even fit alone
+        parts = compose("Привет", long, "안녕")
+        self.assertEqual((parts[0], parts[-1]), ("Привет", "(안녕)"))
+        self.assertEqual(" ".join(parts[1:-1]), f"({long})")
+
+    def test_three_languages_lose_nothing(self):
+        rng = random.Random(3)
+        for _ in range(300):
+            texts = [" ".join(rng.choice(("a", "да", "안녕하세요", "wonderful", "😂")) for _ in range(rng.choice((2, 8, 40))))
+                     for _ in range(3)]
+            parts = compose(*texts)
+            self.assertTrue(all(map(fits, parts)))
+            self.assertEqual(" ".join(parts).split(), f"{texts[0]} ({texts[1]}) ({texts[2]})".split())
+
 
 class Sending(unittest.TestCase):
     def setUp(self):
@@ -273,6 +294,36 @@ class Sending(unittest.TestCase):
         self.assertLessEqual(len(captions), 3)
         numbers = [int(line.split()[-1]) for line in lines]
         self.assertEqual(numbers, list(range(numbers[0], 100)), "in order, only old ones are gone")
+
+    def test_a_second_language_only_uses_free_room(self):
+        self.box.caption("Salut !", "안녕!")
+        self.assertEqual([v for _, _, v in self.receive(0.3)], [["Salut !\n(안녕!)", True, False]])
+        texts = []
+        with self.box._wake:   # nothing leaves by itself now
+            for words in ((("Salut !", "안녕!"), ("💨 Fart",)),              # a sound label fits beside it
+                          (("a" * 100, "b" * 60),),                         # too long together
+                          (("a" * 90, "b" * 9), ("c" * 90, "d" * 9)),       # another line waits
+                          (("un", "하나"), ("deux", "둘")),
+                          (("e " * 100, "too long"),)):
+                for each in words:
+                    self.box.caption(*each)
+                self.box._caption_at = 0
+                while self.box._captions:
+                    texts.append(self.box._next_job(time.monotonic())[0][1])
+        self.assertEqual(texts[:5], ["Salut !\n(안녕!)\n💨 Fart", "a" * 100, "a" * 90, "c" * 90 + "\n(" + "d" * 9 + ")",
+                                     "un\n(하나)\ndeux\n(둘)"])
+        self.assertNotIn("too long", " ".join(texts[5:]))
+
+    def test_a_second_language_never_costs_words_of_the_first_one(self):
+        with self.box._wake:
+            for number in range(20):
+                self.box.caption(f"caption number {number}", "x" * 100)
+            left = [words for words, _ in self.box._captions]
+            self.box._captions.clear()
+            for number in range(20):
+                self.box.caption(f"caption number {number}")
+            self.assertEqual(left, [words for words, _ in self.box._captions])
+            self.box._captions.clear()
 
     def test_typed_message_passes_waiting_captions(self):
         for i in range(30):

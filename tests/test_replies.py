@@ -335,9 +335,9 @@ class RepliesTest(ProgramCase):
             self.back()
             self.assertEqual(w.reply.language.accessibleName(), "To Russian + English")
             self.type("Hello my friend")
-            self.wait_for(lambda: len(self.lines()[-1]) == 3)
-            # The person's own words are in the brackets, so "You typed" would only repeat them.
-            self.assertEqual(self.lines(), [done, ("You", "Привет, мой друг\n(Hello my friend)",
+            self.wait_for(lambda: len(self.lines()[-1]) == 4)
+            # The person's own words are the second language, so "You typed" would only repeat them.
+            self.assertEqual(self.lines(), [done, ("You", "Привет, мой друг", "Hello my friend",
                                                    "It means: Hi, my friend")])
             self.arrived(2)
 

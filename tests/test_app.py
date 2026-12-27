@@ -296,11 +296,12 @@ class FakeTranslator:
     """Keeps every request until the test answers it."""
 
     def __init__(self) -> None:
-        self.accepts, self.asked = True, []
+        self.ready = self.accepts = True
+        self.asked = []
 
     def submit(self, text, language, done, kind="caption", extra=False) -> bool:
         if self.accepts:
-            self.asked.append((text, language, done, kind))
+            self.asked.append((text, language, done, kind + "+" * extra))
         return self.accepts
 
     def requests(self) -> list:
@@ -311,11 +312,13 @@ class FakeTranslator:
             self.asked.pop(0)[2](text)
 
     def stop(self) -> None:
-        self.accepts = False
+        self.ready = self.accepts = False
         self.answer(*[None] * len(self.asked))
 
 
-class RepliesTest(unittest.TestCase):
+class TranslatedCase(unittest.TestCase):
+    """The controller with a translator that answers when the test says so. Nothing real is started."""
+
     def setUp(self) -> None:
         self.settings = Settings(reply_translate=True, reply_language="ru")
         self.bridge = mock.Mock()
@@ -345,6 +348,14 @@ class RepliesTest(unittest.TestCase):
     def sent(self) -> list[list[str]]:
         return [call.args[0] for call in self.chatbox.say.call_args_list]
 
+    def wait_for(self, what) -> None:
+        end = time.monotonic() + 5
+        while not what() and time.monotonic() < end:
+            time.sleep(0.005)
+        self.assertTrue(what())
+
+
+class RepliesTest(TranslatedCase):
     def test_without_translation_words_leave_at_once_as_they_are(self) -> None:
         self.change(reply_translate=False)
         long = "word " * 40 + "end"
@@ -390,7 +401,7 @@ class RepliesTest(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.translator.answer("Wie geht es dir?")
         self.assertEqual(self.sent, [["Как дела?\n(Wie geht es dir?)"]])
-        self.assertEqual(self.news[-1], Reply(1, "How are you?", "Как дела?\n(Wie geht es dir?)", "Russian"))
+        self.assertEqual(self.news[-1], Reply(1, "How are you?", "Как дела?", "Russian", more=("Wie geht es dir?",)))
         self.assertEqual(self.translator.requests(), [("Как дела?", "en", "check")])   # without the brackets
         self.translator.answer(None)
 
@@ -398,7 +409,14 @@ class RepliesTest(unittest.TestCase):
         self.controller.say(2, "Very long")
         self.translator.answer(long, "Das dauert")
         self.assertEqual(self.sent[-1][-1], "(Das dauert)")
-        self.assertEqual((self.news[-1].parts, self.news[-1].sent), (3, "\n".join(self.sent[-1])))
+        self.assertEqual(" ".join(self.sent[-1][:-1]), long.strip())
+        self.assertEqual(self.news[-1], Reply(2, "Very long", "\n".join(self.sent[-1][:-1]), "Russian",
+                                              more=("Das dauert",), parts=3))
+        self.translator.answer(None)
+        self.change(reply_second=False)
+        self.controller.say(3, "Very long")
+        self.translator.answer(long)
+        self.assertEqual((self.news[-1].parts, self.news[-1].sent), (2, "\n".join(self.sent[-1])))
 
     def test_the_second_language_keeps_the_persons_own_spelling(self) -> None:
         self.change(reply_second=True, reply_second_language="en")
@@ -432,31 +450,46 @@ class RepliesTest(unittest.TestCase):
         self.change(reply_second=True)
         self.controller.say(2, typed)
         self.translator.answer("Привет, как у вас дела сегодня?", "Hi, how are you today?")
-        both = typed + "\n(Hi, how are you today?)"
-        self.assertEqual((self.sent[-1], self.news[-1]), ([both], Reply(2, typed, both)))
+        self.assertEqual(self.sent[-1], [typed + "\n(Hi, how are you today?)"])
+        self.assertEqual(self.news[-1], Reply(2, typed, typed, more=("Hi, how are you today?",)))
         self.controller.say(3, "нет, Night_Fox2")   # a name is the same in every language
         self.translator.answer("ні, Night_Fox2", "no, Night_Fox2")
         self.assertEqual(self.sent[-1], ["ні, Night_Fox2\n(no, Night_Fox2)"])
 
     def test_the_own_words_are_sent_when_there_is_no_translation(self) -> None:
-        self.change(reply_second=True)
         own = dict(typed="Hello", sent="Hello", failed=True)
         self.controller.say(1, "Hello")
-        self.translator.answer(None)   # the second language is not awaited
+        self.translator.answer(None)   # one language: nothing else to wait for
         self.assertEqual(self.news[-1], Reply(1, **own))
-        self.translator.answer("Hello!")   # it comes too late and changes nothing
-        self.translator.accepts = False
+        self.change(reply_second=True, reply_second_language="de")
+        own["missing"] = ("German",)
         self.controller.say(2, "Hello")
-        self.controller._translator = None
+        self.translator.answer(None)
+        self.assertEqual(len(self.news), 3, "the second language can still work")
+        self.translator.answer(None)
+        self.translator.accepts = False
         self.controller.say(3, "Hello")
-        self.assertEqual(self.news[2:], [Reply(2, "Hello"), Reply(2, **own), Reply(3, "Hello"), Reply(3, **own)])
-        self.assertEqual(self.sent, [["Hello"]] * 3)
+        self.controller._translator = None
+        self.controller.say(4, "Hello")
+        self.assertEqual(self.news[2:], [news for id in (2, 3, 4) for news in (Reply(id, "Hello"), Reply(id, **own))])
+        self.assertEqual(self.sent, [["Hello"]] * 4)
+        self.assertEqual(self.translator.asked, [])   # there is no meaning of words that were not translated
+
+    def test_the_own_words_take_the_place_of_a_first_language_that_fails(self) -> None:
+        self.change(reply_second=True, reply_second_language="de")
+        self.controller.say(1, "Good morning")
+        self.translator.answer(None)
+        self.assertEqual(self.sent, [])
+        self.translator.answer("Guten Morgen")
+        self.assertEqual(self.sent, [["Good morning\n(Guten Morgen)"]])
+        self.assertEqual(self.news[-1], Reply(1, "Good morning", "Good morning", failed=True, more=("Guten Morgen",)))
+        self.assertEqual(self.translator.asked, [])
 
     def test_without_the_second_language_when_only_that_one_fails(self) -> None:
         self.change(reply_second=True, reply_second_language="de")
         self.controller.say(1, "Hello")
         self.translator.answer("Привет", None)
-        self.assertEqual(self.news[-1], Reply(1, "Hello", "Привет", "Russian", second_failed=True))
+        self.assertEqual(self.news[-1], Reply(1, "Hello", "Привет", "Russian", missing=("German",)))
         self.assertEqual(self.sent, [["Привет"]])
 
     def test_an_answer_that_comes_at_once_is_fine(self) -> None:
@@ -469,24 +502,23 @@ class RepliesTest(unittest.TestCase):
         self.controller.say(1, "😂")
         self.assertEqual(self.news, [Reply(1, "😂"), Reply(1, "😂", "😂")])
 
-    def wait_for(self, what) -> None:
-        end = time.monotonic() + 5
-        while not what() and time.monotonic() < end:
-            time.sleep(0.005)
-        self.assertTrue(what())
-
     def test_the_time_limit(self) -> None:
         self.change(reply_second=True, reply_second_language="de")
-        with mock.patch.object(app, "REPLY_SECONDS", 0.05):
+        with mock.patch.object(app, "REPLY_SECONDS", 0.1):
             self.controller.say(1, "Hello")
             self.wait_for(lambda: len(self.news) == 2)
-            self.assertEqual(self.news[-1], Reply(1, "Hello", "Hello", failed=True))
-            self.translator.answer("Привет", "Hallo")
+            self.assertEqual(self.news[-1], Reply(1, "Hello", "Hello", failed=True, missing=("German",)))
+            self.translator.answer("Привет", "Hallo")   # too late
             self.controller.say(2, "Thanks")
             self.translator.answer("Спасибо")   # one is there in time, the other is not
             self.wait_for(lambda: len(self.news) == 4)
-        self.assertEqual(self.news[-1], Reply(2, "Thanks", "Спасибо", "Russian", second_failed=True))
-        self.assertEqual(self.sent, [["Hello"], ["Спасибо"]])
+            self.assertEqual(self.news[-1], Reply(2, "Thanks", "Спасибо", "Russian", missing=("German",)))
+            self.translator.asked.clear()
+            self.controller.say(3, "Good night")
+            self.translator.asked[1][2]("Gute Nacht")   # and the other way round
+            self.wait_for(lambda: len(self.news) == 6)
+        self.assertEqual(self.news[-1], Reply(3, "Good night", "Good night", failed=True, more=("Gute Nacht",)))
+        self.assertEqual(self.sent, [["Hello"], ["Спасибо"], ["Good night\n(Gute Nacht)"]])
 
     def test_replies_leave_in_the_order_in_which_they_were_typed(self) -> None:
         for number, text in enumerate(("one", "two", "three"), 1):

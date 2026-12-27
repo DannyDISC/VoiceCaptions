@@ -56,6 +56,18 @@ QT = {
 }
 
 
+def make_library(source: Path, target: Path) -> None:
+    """The library of Python in one zip. The same Python gives the same file each time, so an update can keep it."""
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as library:
+        for file in sorted(source.rglob("*.py")):
+            name = file.relative_to(source)
+            if SKIP_LIBRARY.isdisjoint(name.parts):
+                code = compile(file.read_bytes(), name.as_posix(), "exec", dont_inherit=True)
+                info = zipfile.ZipInfo(name.with_suffix(".pyc").as_posix(), (1980, 1, 1, 0, 0, 0))  # not the time of today
+                info.external_attr = 0o600 << 16
+                library.writestr(info, importlib.util.MAGIC_NUMBER + bytes(12) + marshal.dumps(code), zipfile.ZIP_DEFLATED)
+
+
 def make_runtime() -> None:
     """The same layout as the "embeddable" Python from python.org."""
     source = Path(sys.base_prefix)
@@ -69,13 +81,7 @@ def make_runtime() -> None:
     for file in (source / "DLLs").iterdir():
         if file.is_file() and not file.name.startswith(SKIP_MODULES):
             shutil.copy2(file, RUNTIME)
-    with zipfile.ZipFile(RUNTIME / "python312.zip", "w", zipfile.ZIP_DEFLATED) as library:
-        for file in sorted((source / "Lib").rglob("*.py")):
-            name = file.relative_to(source / "Lib")
-            if SKIP_LIBRARY.isdisjoint(name.parts):
-                code = compile(file.read_bytes(), name.as_posix(), "exec", dont_inherit=True)
-                library.writestr(name.with_suffix(".pyc").as_posix(),
-                                 importlib.util.MAGIC_NUMBER + bytes(12) + marshal.dumps(code))
+    make_library(source / "Lib", RUNTIME / "python312.zip")
     # Python looks only here: never in the Python, or the settings, of the PC it runs on.
     (RUNTIME / "python312._pth").write_text("python312.zip\n.\n", encoding="utf-8")
 
