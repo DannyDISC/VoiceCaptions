@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
 from . import __version__
 from .events import Caption, Reply, SoundEvent, Source
 from .languages import ARABIC_LETTERS, CAPTION_LANGUAGES, FINISHED_ONLY
-from .settings import CAPTION_CHOICES, REPLY_CHOICES, Settings
+from .settings import CAPTION_CHOICES, REPLY_CHOICES, VR_LIMITS, Settings
 
 if TYPE_CHECKING:
     from .updater import UpdateStatus
@@ -1879,6 +1879,50 @@ class MicPage(SourcePage):
     EVERYTHING = "Windows microphone"
 
 
+class Stepper(QWidget):
+    """A number with a minus and a plus button."""
+
+    changed = Signal(int)
+
+    def __init__(self, title: str, value: int, limits: tuple[int, int], step: int, unit: str,
+                 less: str, more: str) -> None:
+        super().__init__()
+        self.value, self._limits, self._unit = value, limits, unit
+        self.minus, self.plus = _button("", "minus"), _button("", "plus")
+        for button, by, name in ((self.minus, -step, less), (self.plus, step, more)):
+            button.setAccessibleName(name)
+            button.setFixedWidth(60)
+            button.setAutoRepeat(True)
+            button.setAutoRepeatDelay(500)
+            button.setAutoRepeatInterval(150)
+            button.clicked.connect(lambda _=False, by=by: self._change(by))
+        self.number = _label("", "heading")
+        self.number.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.number.setFixedWidth(80)
+        name = _label(title, "")
+        name.setStyleSheet("font-size: 18px; font-weight: 600;")
+        bar = QHBoxLayout(self)
+        bar.setContentsMargins(16, 4, 16, 4)
+        bar.setSpacing(8)
+        bar.addWidget(name, 1)
+        for widget in (self.minus, self.number, self.plus):
+            bar.addWidget(widget)
+        self._show()
+
+    def _change(self, by: int) -> None:
+        low, high = self._limits
+        value = min(max(self.value + by, low), high)
+        if value != self.value:
+            self.value = value
+            self._show()
+            self.changed.emit(value)
+
+    def _show(self) -> None:
+        self.number.setText(f"{self.value}{self._unit}")
+        self.minus.setEnabled(self.value > self._limits[0])
+        self.plus.setEnabled(self.value < self._limits[1])
+
+
 class TextSize(QWidget):
     """Minus and plus buttons with an example. The buttons stay in place while the example grows."""
 
@@ -1930,6 +1974,8 @@ class TextSize(QWidget):
 
 
 class SettingsPage(Page):
+    vr_pin = Signal()     # the panel stays where the person looks in five seconds
+    vr_test = Signal()
     changed = Signal(str, object)  # name of the setting, new value
     open_sources = Signal()
     open_languages = Signal()
@@ -2038,7 +2084,39 @@ class SettingsPage(Page):
                 rows.append(row)
             box.addWidget(RowGrid(rows))
 
-        box = self.card("XSOverlay pop-ups")
+        box = self.card("Captions in VR", "A panel inside SteamVR. You do not need XSOverlay for it.")
+        self._switch(box, "vr_panel", "Show the caption panel in VR", "It hides after 15 quiet seconds")
+        self.vr_state = _label("", "note", wrap=True)
+        self.vr_state.setContentsMargins(16, 0, 16, 4)
+        box.addWidget(self.vr_state)
+        self.vr_places = {"face": Row("choice", "In front of me", "It moves with your head"),
+                          "room": Row("choice", "In the room", "Pinned: it stays at one place"),
+                          "left": Row("choice", "On my left hand"), "right": Row("choice", "On my right hand")}
+        for place, row in self.vr_places.items():
+            row.clicked.connect(lambda _=False, place=place: self._pick_vr_place(place))
+        box.addWidget(RowGrid(list(self.vr_places.values())))
+        self.vr_steps = {}
+        for name, title, step, unit, less, more in (
+                ("vr_size", "Size", 10, "%", "Smaller panel", "Bigger panel"),
+                ("vr_distance", "Distance", 10, " cm", "Nearer", "Farther"),
+                ("vr_height", "Height", 5, " cm", "Lower", "Higher"),
+                ("vr_opacity", "Visibility", 10, "%", "More transparent", "Less transparent")):
+            stepper = self.vr_steps[name] = Stepper(title, getattr(settings, name), VR_LIMITS[name], step, unit, less, more)
+            stepper.changed.connect(lambda value, name=name: self.changed.emit(name, value))
+            box.addWidget(stepper)
+        self.vr_pin_button = _button("Pin it where I look")
+        self.vr_pin_button.clicked.connect(self._pin_vr)
+        self.vr_test_button = _button("Show test text")
+        self.vr_test_button.clicked.connect(self.vr_test)
+        line = QHBoxLayout()
+        line.setContentsMargins(16, 4, 16, 8)
+        line.addWidget(self.vr_pin_button)
+        line.addWidget(self.vr_test_button)
+        line.addStretch(1)
+        box.addLayout(line)
+        self._vr = ("off", "")
+
+        box = self.card("XSOverlay pop-ups", "They are not shown while the caption panel above is in VR.")
         self.xsoverlay = _label("", "note", wrap=True)
         self.xsoverlay.setContentsMargins(16, 0, 16, 4)
         box.addWidget(self.xsoverlay)
@@ -2174,6 +2252,41 @@ class SettingsPage(Page):
         self.switches["vrchat_captions"].set_note(" ".join(warning))
         for row in self.categories.values():
             row.setEnabled(s.sounds and s.captions)
+        self._show_vr()
+
+    def _pick_vr_place(self, place: str) -> None:
+        for name, row in self.vr_places.items():
+            row.setChecked(name == place)
+        if place != self._settings.vr_place:
+            self.changed.emit("vr_place", place)
+            if place == "room":
+                self.vr_pin.emit()
+
+    def _pin_vr(self) -> None:
+        self._pick_vr_place("room") if self._settings.vr_place != "room" else self.vr_pin.emit()
+
+    def set_vr(self, state: str, message: str) -> None:
+        self._vr = (state, message)
+        self._show_vr()
+
+    def _show_vr(self) -> None:
+        s, (state, message) = self._settings, self._vr
+        on = s.vr_panel
+        for place, row in self.vr_places.items():
+            row.setChecked(place == s.vr_place)
+            row.setEnabled(on)
+        in_hand = s.vr_place in ("left", "right")
+        for name, stepper in self.vr_steps.items():
+            stepper.setVisible(on and not (in_hand and name in ("vr_distance", "vr_height")))
+        for button in (self.vr_pin_button, self.vr_test_button):
+            button.setVisible(on)
+        self.vr_state.setVisible(on)
+        self.vr_state.setText({
+            "ok": "The panel is on." + (" Is a controller off? Then it is in front of you." if in_hand else
+                                        " Pin: you have 5 seconds to look at the right place."
+                                        " Distance and height work at the next pin." if s.vr_place == "room"
+                                        else ""),
+            "error": message}.get(state, message or "Start SteamVR. The panel then comes by itself."))
 
     def set_xsoverlay(self, state: str, message: str) -> None:
         fallback = {"ok": "Connected to XSOverlay.", "error": "XSOverlay did not answer."}
@@ -2189,6 +2302,8 @@ class CaptionWindow(QWidget):
     typing = Signal(bool)
     paused = Signal(bool)
     microphone = Signal(bool)    # the person turned it on or off
+    vr_pin = Signal()
+    vr_test = Signal()
     closing = Signal()
     update_check = Signal()
     update_wanted = Signal()
@@ -2294,6 +2409,8 @@ class CaptionWindow(QWidget):
         self.reply.arranged.connect(self._fit_bars)
         self.settings_page.back.connect(self._close_settings)
         self.settings_page.changed.connect(self._change_setting)
+        self.settings_page.vr_pin.connect(self.vr_pin)
+        self.settings_page.vr_test.connect(self.vr_test)
         self.settings_page.open_sources.connect(self._open_sources)
         self.settings_page.open_languages.connect(self._open_languages)
         self.settings_page.open_caption_languages.connect(self._open_caption_languages)
@@ -2352,6 +2469,9 @@ class CaptionWindow(QWidget):
         if part == "live":
             self._live_busy = state == "waiting"
             self._show_translation()
+            return
+        if part == "vr":
+            self.settings_page.set_vr(state, message)
             return
         if part == "xsoverlay":
             self.settings_page.set_xsoverlay(state, message)

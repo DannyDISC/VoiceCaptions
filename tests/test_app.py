@@ -678,6 +678,8 @@ class FakeWindow(QObject):
     typing = Signal(bool)
     paused = Signal(bool)
     microphone = Signal(bool)
+    vr_pin = Signal()
+    vr_test = Signal()
     closing = Signal()
     update_wanted = Signal()
     update_cancelled = Signal()

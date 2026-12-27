@@ -50,6 +50,12 @@ FILES = [
         ENGINE_ZIP_SHA256,
     ),
     (
+        LIBS / "openvr_api.dll",
+        "https://raw.githubusercontent.com/ValveSoftware/openvr/v2.18.4/bin/win64/openvr_api.dll",
+        837784,
+        "5d2ab20db40a68d5042ae52b1caaeabe55e9df09ffe9445ae07e1a3969ef7135",
+    ),
+    (
         MODELS / "silero_vad.onnx",
         "https://raw.githubusercontent.com/snakers4/silero-vad/v6.3/"
         "src/silero_vad/data/silero_vad.onnx",
@@ -84,6 +90,7 @@ FILES = [
 
 LICENCES = {
     ENGINE_ZIP: "Whisper.cpp by Lemonade on GitHub · MIT. The ZIP also includes SDL2 (zlib).",
+    "openvr_api.dll": "OpenVR by Valve on GitHub · BSD-3-Clause",
     "silero_vad.onnx": "Silero on GitHub · MIT",
     "yamnet.onnx": "Google YAMNet by audiomagic on Hugging Face · Apache 2.0",
     "yamnet_class_map.csv": "Google AudioSet by audiomagic on Hugging Face · CC BY-SA 4.0",

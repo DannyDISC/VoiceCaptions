@@ -39,7 +39,7 @@ SKIP_MODULES = ("_test", "_ctypes_test", "_tkinter", "_msi", "tcl", "tk", "zlib1
 IN_RELEASE = ["Voice Captions.exe", "Start Voice Captions.bat", "Download Files.bat", "README.md", "LICENSE",
               "THIRD-PARTY-NOTICES.md", "licenses", "run.py", "setup.py", "python", "voicecaptions",
               "models/silero_vad.onnx", "models/yamnet.onnx", "models/yamnet_class_map.csv",
-              "libs/installed.txt", "libs/_portaudiowpatch.cp312-win_amd64.pyd"]
+              "libs/installed.txt", "libs/_portaudiowpatch.cp312-win_amd64.pyd", "libs/openvr_api.dll"]
 
 # Keep only the libraries we use. The launchers in libs/bin contain local paths.
 LIBRARIES = {"numpy", "numpy.libs", "onnxruntime", "pyaudiowpatch", "websocket"}

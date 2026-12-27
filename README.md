@@ -5,7 +5,7 @@ It works with VRChat, Discord, YouTube, games and other programs. Captions can h
 You can type or speak replies for VRChat, also in up to three other languages at once.
 The speech AI and the translator run on your own PC. Sound and captions stay there. Only your own replies go to VRChat, and captions when you turn that on.
 
-> **This is a dev version (1.5.0-dev), not a finished program.** Until now it ran on only two PCs: one with
+> **This is a dev version (1.6.0-dev), not a finished program.** Until now it ran on only two PCs: one with
 > AMD Radeon RX 7900 XT, AMD Ryzen 7 7800X3D and Windows 11, and the PC of a tester with **NVIDIA GeForce RTX 4090** and a modern
 > **Intel** processor. Others should work, but **nobody has tested them yet**.
 > If you try it, please [tell us how it went](#help-to-test).
@@ -142,6 +142,24 @@ For people who can speak. Your voice becomes text, is translated when you want t
 Then the AI for captions and sounds is not loaded, and your game has more graphics memory. The speech AI is loaded only when
 you press **Speak**, and unloaded about a minute after you turn the microphone off. **Pause** does the same for captions: after about a minute
 the AI is unloaded, and **Resume** loads it again, which takes some seconds.
+
+## Captions in VR
+
+Voice Captions has its own caption panel for SteamVR. You do not need XSOverlay for it.
+
+1. Turn on **Settings > Captions in VR > Show the caption panel in VR**, and start SteamVR.
+2. Choose a place: **In front of me**, **In the room**, **On my left hand** or **On my right hand**.
+3. Press **Show test text** and look at it in your headset. Change the size, distance, height and transparency until it is good.
+
+- **Pin it where I look:** you have 5 seconds to look at the right place. The panel then stays there, also when you walk around.
+  A new distance or height works at the next pin. When you open Voice Captions again, the panel is in front of you
+  until you pin it again.
+- **On a hand:** the panel is above the controller. When that controller is off, the panel is in front of you.
+- Dim words can still change. Sounds such as a laugh show up too. After 15 quiet seconds the panel hides.
+- It says when captions stopped, and when they work again.
+- While the panel is in VR, the pop-ups in XSOverlay are not shown, so nothing comes twice.
+- When SteamVR closes, the captions in the window go on.
+- It needs SteamVR on your PC. It does not work in VRChat that runs on a headset alone.
 
 ## Use it in VR with XSOverlay
 

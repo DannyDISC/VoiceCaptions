@@ -36,6 +36,7 @@ from .translation import Translator, public_translation, same_language, without_
 from .ui import CaptionWindow
 from .updater import Updater, UpdateStatus, mark_started
 from .vrchat import VRChatChatbox, compose, is_listening
+from .vr import VrPanel
 from .xsoverlay import XSOverlayNotifier
 
 log = logging.getLogger("voicecaptions.app")
@@ -210,6 +211,11 @@ class _Trouble:
             if not self._bad:
                 self._cancel()
 
+    def over(self) -> None:
+        """Nobody wants captions now, so there is nothing to say when they come back."""
+        with self._lock:
+            self._told = False
+
     def _start(self, seconds: float) -> None:
         self._timer = threading.Timer(seconds, self._late)
         self._timer.daemon = True
@@ -272,6 +278,7 @@ class Controller:
         self._microphone: Microphone | None = None
         self._chatbox: VRChatChatbox | None = None
         self._xsoverlay: XSOverlayNotifier | None = None
+        self._vr: VrPanel | None = None
 
         # Typed replies come from the window, their answers from the translator and the time limit from a
         # timer. While this lock is held, nothing waits, no signal is sent and the translator is not called.
@@ -312,6 +319,7 @@ class Controller:
         self._chatbox_jobs += 1
         self._run(self._start_chatbox)
         self._run(self._start_xsoverlay)
+        self._run(self._start_vr)
         self._run(self._start_sounds)
         self._run(self._start_speech)
         self._run(self._start_audio)
@@ -395,6 +403,12 @@ class Controller:
         changed_input = new_languages or old.source != new.source or old.captions != new.captions
         if self._xsoverlay and old.xs_captions and (not new.xs_captions or changed_input):
             self._xsoverlay.forget_captions()
+        if new.vr_panel != old.vr_panel:
+            self._run(self._start_vr)
+        elif self._vr:
+            self._vr.set(new)
+        if self._vr and changed_input:
+            self._vr.forget()
         if new_chatbox:
             if self._chatbox:
                 self._chatbox.forget_captions()
@@ -468,7 +482,7 @@ class Controller:
         self._jobs.submit(guarded)
 
     def _stop_all(self) -> None:
-        for name in ("_microphone", "_capture", "_pipeline", "_engine", "_translator", "_detector", "_chatbox", "_xsoverlay"):
+        for name in ("_microphone", "_capture", "_pipeline", "_engine", "_translator", "_detector", "_chatbox", "_xsoverlay", "_vr"):
             self._stop_part(name)
 
     def _stop_part(self, name: str) -> None:
@@ -496,6 +510,38 @@ class Controller:
         s = self.settings
         if s.xs_sounds or s.xs_captions or s.xs_trouble:
             self._xsoverlay = XSOverlayNotifier(self._status_from("xsoverlay"))
+
+    def _start_vr(self) -> None:
+        self._stop_part("_vr")
+        if self.settings.vr_panel:
+            self._vr = VrPanel(self.root, self.settings, self._on_vr_status)
+        else:
+            self.bridge.status.emit("vr", "off", "")
+
+    def _on_vr_status(self, state: str, message: str) -> None:
+        if state == "notice":
+            self.bridge.status.emit("notice", "error", message)
+        else:
+            self.bridge.status.emit("vr", state, message)
+
+    def pin_vr(self) -> None:
+        """The person looks at the place where the panel has to stay."""
+        if vr := self._vr:
+            vr.pin()
+
+    def test_vr(self) -> None:
+        if vr := self._vr:
+            vr.test()
+
+    def _xs_free(self) -> bool:
+        """Nothing shows twice in VR: while the own panel is there, XSOverlay stays quiet."""
+        vr = self._vr
+        return vr is None or not vr.showing
+
+    def _caption(self, caption: Caption) -> None:
+        self.bridge.caption.emit(caption)
+        if (vr := self._vr) and self.settings.captions:     # also after Pause: the end of the last sentence
+            vr.caption(caption)
 
     def _start_sounds(self) -> None:
         self._stop_part("_detector")
@@ -628,6 +674,9 @@ class Controller:
         self._stop_part("_capture")
         if not self._needs().hears:
             self._trouble.forget("audio")
+            self._trouble.over()
+            if vr := self._vr:
+                vr.no_trouble()
             self.bridge.status.emit("audio", "off", "")
             return
         self._capture = AudioCapture(self.settings.source, self._on_block, self._on_audio_status)
@@ -656,7 +705,10 @@ class Controller:
 
     def _tell_trouble(self, stopped: bool) -> None:
         xsoverlay = self._xsoverlay
-        if xsoverlay is not None and self.settings.xs_trouble and not self._closing:
+        free = self._xs_free()
+        if (vr := self._vr) and not self._closing:
+            vr.trouble(stopped)
+        if free and xsoverlay is not None and self.settings.xs_trouble and not self._closing:
             xsoverlay.notify("Voice Captions", "Captions stopped. Trying again." if stopped else "Captions work again.", 5.0)
 
     def _on_busy(self, busy: bool) -> None:
@@ -699,7 +751,7 @@ class Controller:
             if self._live and self._live.id == caption.id:
                 self._live = None
         if not text:
-            self.bridge.caption.emit(caption)
+            self._caption(caption)
             return
         translator = self._translator
         with self._spoken_lock:  # apply() changes the settings and forgets the lines with the same lock
@@ -708,7 +760,7 @@ class Controller:
             line = _Spoken(caption, text, s.caption_languages(), s.live and translator is not None and not translated)
             if "en" in line.codes:
                 line.answers["en"] = text
-            for output, on in (("vrchat", s.vrchat and s.vrchat_captions), ("xsoverlay", s.xs_captions)):
+            for output, on in (("vrchat", s.vrchat and s.vrchat_captions), ("xsoverlay", s.xs_captions and self._xs_free())):
                 if on and s.captions and not self._closing:
                     self._spoken[output].append(line)
             if len(line.codes) > 1:
@@ -768,7 +820,7 @@ class Controller:
             shown = replace(words, second_note="…" if self._second_can_come() and not words.second else "")
             if caption or shown != self._live:
                 self._live = shown
-                self.bridge.caption.emit(shown)
+                self._caption(shown)
 
     def _show(self, line: _Spoken) -> None:
         """Give the window the newest state of a finished line."""
@@ -781,7 +833,7 @@ class Controller:
                             second_note=note, delay=line.caption.delay + (line.first_at - line.started))
             if shown != line.shown:
                 line.shown = shown
-                self.bridge.caption.emit(shown)
+                self._caption(shown)
 
     def _second(self, line: _Spoken) -> tuple[str, str]:
         """The second language of a line, and what stands in its place."""
@@ -861,6 +913,8 @@ class Controller:
     def _on_sound(self, event: SoundEvent) -> None:
         self.bridge.sound.emit(event)
         chatbox, xsoverlay, s = self._chatbox, self._xsoverlay, self.settings
+        if vr := self._vr:
+            vr.sound(event)
         with self._spoken_lock:
             waiting = [(output, line) for output, on in (("vrchat", s.vrchat and s.vrchat_sounds), ("xsoverlay", s.xs_sounds))
                        if on for line in self._spoken[output] if len(line.codes) > 1 and line.codes[0] in line.answers]
@@ -872,7 +926,7 @@ class Controller:
         if chatbox is not None and s.vrchat and s.vrchat_sounds:
             chatbox.caption(text)
             self._check_vrchat()
-        if xsoverlay is not None and s.xs_sounds:
+        if xsoverlay is not None and s.xs_sounds and self._xs_free():
             xsoverlay.notify(text, "", 2.0)
 
     def _check_vrchat(self) -> None:
@@ -1161,6 +1215,8 @@ def main(root: Path) -> int:
     window.typing.connect(controller.typing)
     window.paused.connect(controller.set_paused)
     window.microphone.connect(controller.set_microphone)
+    window.vr_pin.connect(controller.pin_vr)
+    window.vr_test.connect(controller.test_vr)
     rest = QTimer(window, interval=REST_AFTER, singleShot=True)
     rest.timeout.connect(controller.rest)
     for signal in (window.paused, window.microphone):

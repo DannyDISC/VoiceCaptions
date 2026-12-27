@@ -17,6 +17,10 @@ REPLY_CHOICES = (("reply_translate", "reply_language"), ("reply_second", "reply_
                  ("reply_third", "reply_third_language"))
 
 
+VR_PLACES = ("face", "left", "right", "room")
+VR_LIMITS = {"vr_size": (40, 250), "vr_distance": (50, 400), "vr_height": (-100, 100), "vr_opacity": (30, 100)}
+
+
 @dataclass
 class Settings:
     # Listening
@@ -61,6 +65,14 @@ class Settings:
     speak_send: bool = True          # send each sentence at once; False: put it in the reply box first
     mic: str = "default"             # "default" or "mic:<name>"
     mic_language: str = "auto"       # as `language`, for the person's own voice
+
+    # The caption panel in SteamVR
+    vr_panel: bool = False
+    vr_place: str = "face"           # "face", "left", "right" (the hands) or "room"
+    vr_size: int = 100               # percent
+    vr_distance: int = 120           # centimetres, not used on a hand
+    vr_height: int = 0               # centimetres higher or lower, not used on a hand
+    vr_opacity: int = 100            # percent
 
     # XSOverlay pop-ups
     xs_sounds: bool = True
@@ -123,6 +135,10 @@ class Settings:
                 setattr(settings, name, getattr(cls, name))  # the default
         if settings.model not in ("best", "fast"):
             settings.model = "best"
+        if settings.vr_place not in VR_PLACES:
+            settings.vr_place = "face"
+        for name, (low, high) in VR_LIMITS.items():
+            setattr(settings, name, min(max(getattr(settings, name), low), high))
         if len(settings.geometry) not in (0, 4):
             settings.geometry = []
         if not 1 <= settings.vrchat_port <= 65535:
