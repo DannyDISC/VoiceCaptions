@@ -63,6 +63,8 @@ SECOND_SECONDS = {"vrchat": 2.0, "xsoverlay": 0.5}
 TROUBLE_AFTER = 5.0    # seconds without captions, then XSOverlay says it: a deaf person cannot know that people talk
 TROUBLE_AGAIN = 180.0  # seconds before it may say so again
 SECOND_IS_SLOW = 1.0  # and not at all while the middle of the last answers in that language took longer than this
+START_SECONDS = 15.0  # the same for a reply that the translator is started for
+STARTING = ("checking", "waiting")  # states of the translator before it is ready
 REPLY_SECONDS = 7.0   # a typed reply waits this long for its translation, then the person's own words are sent
 TIMES_EVERY = 10.0    # seconds between two messages with the times for a problem report
 
@@ -295,6 +297,7 @@ class Controller:
         # timer. While this lock is held, nothing waits, no signal is sent and the translator is not called.
         self._reply_in = ""      # "Reply in Korean" was pressed, and that reply was not sent yet
         self._borrowed = False   # the translator runs only for such a reply
+        self._later: deque[tuple[_Typed, str]] = deque()  # such replies, while it still starts
         self._reply_lock = threading.Lock()
         self._replies: deque[_Typed] = deque()  # in the order in which they were typed
         self._handed: deque[_Typed] = deque(maxlen=100)  # the last ones that the chatbox got. It can still hold them
@@ -408,8 +411,8 @@ class Controller:
         needed = now.translator
         if needed != before.translator or (needed and (new.safe_graphics, new.graphics) != (old.safe_graphics, old.graphics)):
             self._restart_translator()
-        elif needed and (new.caption_languages(), new.reply_languages()) != (
-            old.caption_languages(), old.reply_languages()
+        elif needed and (new.caption_languages(), new.reply_languages(), new.needs_translator()) != (
+            old.caption_languages(), old.reply_languages(), old.needs_translator()
         ):
             # The same translator goes on, but the window tells its state for each language again.
             self.bridge.status.emit("translation", *self._translation_status)
@@ -833,6 +836,7 @@ class Controller:
             if not self._closing and number == self._translation_id:
                 self._translation_status = (state, message)
                 self.bridge.status.emit("translation", state, message)
+                self._ask_later()
                 self._show_live()  # the second language can come now, or not any more
 
         with self._times_lock:
@@ -1180,7 +1184,8 @@ class Controller:
         if not codes:
             self._send_replies()
             return
-        reply.wait(REPLY_SECONDS, self._time_is_over)
+        waits = bool(only) and self._translation_status[0] in STARTING
+        reply.wait(START_SECONDS if waits else REPLY_SECONDS, self._time_is_over)
         translator = self._translator
         for place, code in enumerate(codes):
             if reply.news is not None:
@@ -1189,9 +1194,29 @@ class Controller:
             if ready := ready_phrase(text, code):
                 answer(ready)
                 continue
+            if waits:
+                self._later.append((reply, code))
+                self._ask_later()  # it can be ready since a moment
+                continue
             # A third language waits until the translator has done the first two of every reply.
             if translator is None or not translator.submit(text, code, answer, "reply", place > 1):
                 answer(None)
+
+    def _ask_later(self) -> None:
+        """Translate the replies that waited for the start of the translator (any thread)."""
+        state = self._translation_status[0]
+        while state not in STARTING:
+            try:
+                reply, code = self._later.popleft()
+            except IndexError:
+                return
+            translator, answer = self._translator, partial(self._on_answer, reply, code)
+            if state != "ready" or translator is None or not translator.submit(reply.text, code, answer, "reply"):
+                answer(None)
+
+    def lends(self) -> bool:
+        """The translator runs only for one reply, so it can stop soon."""
+        return self._borrowed and not self.settings.needs_translator()
 
     def _on_answer(self, reply: _Typed, code: str, text: str | None) -> None:
         """One translation of a reply is there, or did not work (any thread)."""
@@ -1433,6 +1458,9 @@ def main(root: Path) -> int:
     rest.timeout.connect(controller.rest)
     for signal in (window.paused, window.microphone, window.reply_in):
         signal.connect(lambda _on: rest.start())
+    # After a download that took longer than the time of `rest`
+    bridge.status.connect(lambda part, state, _: rest.start() if (part, state) == ("translation", "ready")
+                          and controller.lends() else None)
 
     started = QTimer(window, interval=STARTED_AFTER, singleShot=True)
     started.timeout.connect(lambda: mark_started(root))

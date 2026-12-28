@@ -84,6 +84,7 @@ class PageTest(test_ui.WindowCase):
 
     def test_it_says_where_the_words_go(self) -> None:
         w = self.make(reply_translate=True, reply_language="ru", reply_second=True, reply_second_language="en")
+        w.set_status("translation", "ready", "")
         self.assertIn("in Russian + English", self.open(w).where.text())
 
     def test_change_add_and_delete(self) -> None:
@@ -180,6 +181,21 @@ class PageTest(test_ui.WindowCase):
         self.assertEqual(self.answers(w, "English"), "Reply in English")
         w = self.make(vrchat=False)
         self.assertEqual(self.answers(w, "Korean"), "")
+        w = self.make(caption_language="de")                          # probably types German
+        self.assertEqual([self.answers(w, name) for name in ("English", "German")], ["Reply in English", ""])
+        w = self.make(voice=True, voice_language="ko")
+        self.assertEqual([self.answers(w, name) for name in ("English", "Korean")], ["Reply in English", ""])
+
+    def test_a_word_that_is_still_put_together_is_not_lost(self) -> None:
+        w = self.make()
+        page = self.open(w)
+        self.click(page.change)
+        for button in (lambda: page.add, lambda: page.deletes[-1], lambda: page.change):
+            box = page.boxes[0]
+            commit = mock.Mock(side_effect=lambda: box.setText(box.text() + "한"))
+            with mock.patch.object(ui.QGuiApplication, "inputMethod", lambda: mock.Mock(commit=commit)):
+                self.click(button())
+        self.assertEqual(w.settings.phrases, [PHRASES[0] + "한한한", *PHRASES[1:]])
 
     def test_only_the_next_reply(self) -> None:
         w = self.make(reply_translate=True, reply_language="ru")
@@ -205,7 +221,7 @@ class PageTest(test_ui.WindowCase):
         w = self.make()
         self.answers(w, "Arabic")
         self.click(w.view.answer)
-        self.assertIn("may break", w.reply.edit.placeholderText())
+        self.assertIn("May break", w.reply.edit.placeholderText())
         self.click(w.reply.language)
         self.assertIs(w.pages.currentWidget(), w._main)
         self.assertEqual((w.asked, w.reply.language.text()), (["ar", ""], "Translate: off"))
@@ -223,9 +239,18 @@ class PageTest(test_ui.WindowCase):
         self.assertTrue(w.translation_notice.isHidden())
         self.answers(w, "Korean")
         self.click(w.view.answer)
-        self.assertIn("Your own words are sent for now.", w.translation_notice.text())
+        self.assertIn("Your reply waits for it.", w.translation_notice.text())
+        page = self.open(w)
+        self.assertIn("Your reply waits for it.", page.where.text())
         w.set_status("translation", "missing", "Two files are missing.")
         self.assertIn("needs files", w.translation_notice.text())
+        self.assertIn("Your own words are sent for now.", page.where.text())
+        w.set_status("translation", "ready", "")
+        self.assertIn("in Korean", page.where.text())
+        w._send_reply("said with the microphone")                     # it uses the one reply, while the page is open
+        self.assertIn("as they stand here", page.where.text())
+        w._answer_in("ko")
+        w.set_status("translation", "missing", "Two files are missing.")
         w.open_settings()
         pump()
         self.assertTrue(w.settings_page.repair.isVisible())
@@ -250,6 +275,9 @@ class PageTest(test_ui.WindowCase):
                     self.assertGreaterEqual(button.width(), button.sizeHint().width())
                     self.assertGreaterEqual(button.height(), ui.TARGET)
                 self.assertEqual(view.answer.accessibleName(), f"Reply in {name}")
+                self.copied(view.copy)
+                self.assertGreaterEqual(view.newest.geometry().left(), 0)
+                self.assertLessEqual(view.answer.geometry().right(), view.width())
                 w.close()
 
 
@@ -299,6 +327,34 @@ class ControllerTest(test_app.TranslatedCase):
             self.assertFalse(self.controller._needs().translator)
             self.assertEqual(restart.call_count, 2)
 
+    def test_a_reply_waits_for_the_start_of_the_translator(self) -> None:
+        self.change(reply_translate=False)
+        for state, news in (("ready", 1), ("error", 0)):
+            with self.subTest(state), mock.patch.object(self.controller, "_restart_translator"):
+                before, asked = len(self.sent), len(self.translator.asked)
+                self.controller._translation_status = ("checking", "")
+                self.controller.say(1, "Hello", "ko")
+                self.controller._translation_status = ("waiting", "")
+                self.controller._ask_later()
+                self.assertEqual((len(self.sent), len(self.translator.asked)), (before, asked))
+                self.controller._translation_status = (state, "")
+                self.controller._ask_later()
+                self.assertEqual(len(self.translator.asked) - asked, news)
+                self.assertEqual(self.sent[before:], [] if news else [["Hello"]])   # without it: the own words
+                if news:
+                    self.controller._time_is_over(self.controller._replies[0])
+
+    def test_the_window_hears_the_state_again(self) -> None:
+        self.change(reply_translate=False, caption_language="de", captions=False)
+        with mock.patch.object(self.controller, "_restart_translator") as restart:
+            self.controller.reply_in("ko")
+            self.controller._translation_status = ("ready", "")
+            self.bridge.status.emit.reset_mock()
+            self.change(captions=True)
+            self.assertIn(mock.call("translation", "ready", ""), self.bridge.status.emit.call_args_list)
+            self.assertEqual(restart.call_count, 1)
+            self.assertFalse(self.controller.lends())                 # the captions need it now
+
     def test_it_changes_nothing_when_the_translator_runs_anyway(self) -> None:
         with mock.patch.object(self.controller, "_restart_translator") as restart:
             self.controller.reply_in("ko")
@@ -327,14 +383,20 @@ class WholeProgramTest(test_replies.ProgramCase):
             w.show_caption(caption(1, "Hello", language="Russian"))
             w.view._select(w.view._lines[-1])
             self.click(w.view.answer)
-            self.wait_for(lambda: w._translation[0] == "ready")
-            self.click(w.reply.phrases)
+            self.click(w.reply.phrases)                               # at once: the reply waits for the translator
             self.click(w.phrases_page.rows[1])
             self.arrived(2)
             self.wait_for(lambda: self.lines()[-1][-1] == "It means: I'm running late")
             self.type("I am late")                                    # the usual choice is back
             self.arrived(3)
+            self.wait_for(lambda: self.controller._translation_status[0] == "off")   # it gave the memory back
+            self.assertTrue(w.translation_notice.isHidden())
+            Llama = test_replies.Llama
+            self.assertEqual(len(Llama.made), 1)
 
+        rest = mock.patch.object(test_replies.app, "REST_AFTER", 1500)
+        rest.start()
+        self.addCleanup(rest.stop)
         saved = self.run_program(act, phrases=["Where are you?", "I am late"])
         self.assertEqual([got[1] for got in self.vrchat.got], ["Where are you?", "Я опаздываю", "I am late"])
         self.assertEqual((saved.reply_translate, saved.reply_language), (False, ""))

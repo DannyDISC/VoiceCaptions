@@ -687,12 +687,14 @@ class CaptionView(QAbstractScrollArea):
         self.answer.setAccessibleName(f"Reply in {language}")
         newest, copy = "Newest" + (f"  ·  {unseen} new" if unseen else ""), "Copied" if self._copied else "Copy this line"
         # Shorter words, one button after the other, until all of them fit.
-        for texts in ((newest, copy, f"Reply in {language}"), (newest, copy.split()[0], f"Reply in {language}"),
-                      ("Newest", copy.split()[0], f"Reply in {language}"), ("Newest", copy.split()[0], "Reply")):
+        for least, *texts in ((180, newest, copy, f"Reply in {language}"),
+                              (0, newest, copy.split()[0], f"Reply in {language}"),
+                              (0, "Newest", copy.split()[0], f"Reply in {language}"),
+                              (0, "Newest", copy.split()[0], "Reply")):
             for button, text in zip((self.newest, self.copy, self.answer), texts):
                 button.setText(text)
             for button in shown:
-                button.resize(max(button.sizeHint().width(), 180 if texts[1] == copy else 0), self.DOCK - 16)
+                button.resize(max(button.sizeHint().width(), least), self.DOCK - 16)
             width = sum(button.width() for button in buttons) + 12 * (len(buttons) - 1)
             if width <= self.width() - 16:
                 break
@@ -1355,7 +1357,7 @@ class ReplyBar(QFrame):
         `once`: only the next reply goes there. `broken`: VRChat does not show these letters well.
         """
         self._names, self._once = names, once
-        self.edit.setPlaceholderText("VRChat may break these letters" if once and broken else
+        self.edit.setPlaceholderText("May break in VRChat" if once and broken else
                                      f"Reply in {names[0]}" if once else "Type a reply")
         count = max(len(names), 1)
         self._limit = (CHAT_LIMIT - 3 * (count - 1)) // count  # each one after the first needs a new row and brackets
@@ -1844,10 +1846,20 @@ class PhrasesPage(Page):
         self.column.addWidget(self.add)
         self.finish()
 
-    def open(self, phrases: list[str], names: list[str]) -> None:
-        """`names`: the languages that they go to, none for the words as they are."""
+    def tell(self, names: list[str], notice: str) -> None:
+        """`names`: the languages that they go to, none for the words as they are. `notice`: why not now."""
+        self._to = (notice if names and notice else
+                    f"The words go out {'in ' + ' + '.join(names) if names else 'as they stand here'}.")
+        self._show_where()
+
+    def _show_where(self) -> None:
+        self.where.setText(
+            "Write your sentences. Short ones are best." if self.editing else
+            f"One press sends the sentence to VRChat. {self._to}" if self._phrases else
+            "No phrases. Press \"Add a phrase\" to write your own.")
+
+    def open(self, phrases: list[str]) -> None:
         self.editing, self._phrases = False, list(phrases)
-        self._to = f"in {' + '.join(names)}" if names else "as they stand here"
         self._show()
         self.area.verticalScrollBar().setValue(0)
 
@@ -1855,7 +1867,6 @@ class PhrasesPage(Page):
         """Keep what was written. Also when the person leaves the page or closes the program."""
         if not self.editing:
             return
-        QGuiApplication.inputMethod().commit()  # a Korean or Japanese word that is still being put together
         new, self.editing = tidy_phrases(self._typed()), False
         if new != self._phrases:
             self._phrases = new
@@ -1863,6 +1874,7 @@ class PhrasesPage(Page):
         self._show()
 
     def _typed(self) -> list[str]:
+        QGuiApplication.inputMethod().commit()  # a Korean or Japanese word that is still being put together
         return [box.text() for box in self.boxes] if self.editing else list(self._phrases)
 
     def _edit(self, phrases: list[str] | None = None) -> None:
@@ -1905,10 +1917,7 @@ class PhrasesPage(Page):
         old.hide()
         old.deleteLater()  # not at once: the press on one of its buttons is still going on
         self._drag.watch(self._part)
-        self.where.setText(
-            "Write your sentences. Short ones are best." if self.editing else
-            f"One press sends the sentence to VRChat. The words go out {self._to}." if self._phrases else
-            "No phrases. Press \"Add a phrase\" to write your own.")
+        self._show_where()
         self.change.setText("Done" if self.editing else "Change")
         self.change.setAccessibleName(self.change.text())
         _set_button_icon(self.change, "check" if self.editing else "edit")
@@ -3072,7 +3081,9 @@ class CaptionWindow(QWidget):
             codes = ["en"]  # nothing to translate
         effects = [effect for effect, on in (("Showing only English for now." if codes[0] == "en" else
                                               "Showing English for now.", codes != ["en"]),
-                                             ("Your own words are sent for now.", replies)) if on]
+                                             ("Your reply waits for it." if self._reply_in and state in
+                                              ("checking", "waiting") else "Your own words are sent for now.",
+                                              replies)) if on]
         # One translator does every language, so only a single one can stand for the files.
         names = _names([code for code in codes if code != "en"])
         single = names[0] if len(names) == 1 and not replies else ""
@@ -3099,6 +3110,7 @@ class CaptionWindow(QWidget):
         page = self.settings_page
         self.translation_notice.setText(notice or busy)
         self.replies_page.set_translator(notice if replies else "")
+        self.phrases_page.tell(_names(self._reply_codes()), notice)
         page.translation.setText(message)
         page.translation.setVisible(bool(message))
         page.repair.setVisible(state in ("missing", "error"))
@@ -3296,9 +3308,14 @@ class CaptionWindow(QWidget):
             self.say.emit(self._replies, text)
 
     def _can_answer(self, name: str) -> str:
-        """The code for "Reply in ...", or "" when that would change nothing."""
+        """The code for "Reply in ...", or "" when that would change nothing.
+
+        The program knows for sure what the person types only with the computer voice. Else it is probably the language
+        of the captions.
+        """
         code, settings = code_of(name), self.settings
-        usual = settings.reply_languages() or [settings.voice_language]
+        typed = settings.voice_language if settings.voice else settings.caption_language
+        usual = settings.reply_languages() or [typed]
         return code if settings.vrchat and code and usual != [code] else ""
 
     def _answer_in(self, code: str) -> None:
@@ -3316,10 +3333,12 @@ class CaptionWindow(QWidget):
         return [self._reply_in] if self._reply_in else self.settings.reply_languages()
 
     def _show_reply_languages(self) -> None:
-        self.reply.set_languages(_names(self._reply_codes()), bool(self._reply_in), self._reply_in in ARABIC_LETTERS)
+        names = _names(self._reply_codes())
+        self.reply.set_languages(names, bool(self._reply_in), self._reply_in in ARABIC_LETTERS)
+        self.phrases_page.tell(names, self.translation_notice.text())
 
     def _open_phrases(self) -> None:
-        self.phrases_page.open(self.settings.phrases, _names(self._reply_codes()))
+        self.phrases_page.open(self.settings.phrases)
         self.pages.setCurrentWidget(self.phrases_page)
 
     def _send_phrase(self, text: str) -> None:

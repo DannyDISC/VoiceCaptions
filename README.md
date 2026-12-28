@@ -119,7 +119,8 @@ You type in your own language, and the VRChat chatbox shows your words in one, t
 **To answer only one time in another language:** press a caption of that person, and then **Reply in Korean** (or the language of
 that caption). Only your next reply goes to Korean, also a ready sentence. After that, your usual choice is back.
 To take it back before you send, press **Once · Cancel** at the reply box. The AI can be wrong about the language of a caption, so look at it first.
-This needs the translator too. If it was not running, it needs a few seconds to start, and it stops again about a minute after your reply.
+The button is not there for the language of your own captions, because you probably type in it. If you type in another one, use **Translate my replies**.
+This needs the translator too. If it was not running, your reply waits a few seconds for its start. It stops again about a minute after your reply.
 
 **Short messages are best.** One VRChat message has room for 144 letters. For three languages in one message, type up to
 about 45 letters, for two up to about 70. A longer text is sent in parts, often 2 or 3, one after the other.
