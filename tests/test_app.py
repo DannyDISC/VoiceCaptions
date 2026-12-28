@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import socket
 import sys
 import tempfile
@@ -677,6 +678,8 @@ class FakeWindow(QObject):
     say = Signal(int, str)
     say_in = Signal(int, str, str)
     reply_in = Signal(str)
+    delete_logs = Signal()
+    look_logs = Signal()
     typing = Signal(bool)
     paused = Signal(bool)
     microphone = Signal(bool)
@@ -699,7 +702,7 @@ class FakeWindow(QObject):
         for name in ("show_caption", "show_sound", "set_status", "set_level", "set_talking", "show",
                      "set_microphone", "set_own_level", "hear_own_words", "show_voice_state",
                      "show_voice_news", "show_ai_voice",
-                     "show_found_voices"):
+                     "show_found_voices", "show_problem_log"):
             setattr(self, name, mock.Mock())
         self.show_reply_news, self.show_update = journal.show_reply_news, journal.show_update
 
@@ -781,6 +784,34 @@ class MainTest(unittest.TestCase):
             journal, saved = self.run_main(lambda window, *_: app.QTimer.singleShot(150, window.close), **values)
             journal.updater.check.assert_not_called()
             self.assertEqual(saved.update_checked, values.get("update_checked", 0))
+
+    def test_the_problem_log(self) -> None:
+        asked, texts, before = [], [], sys.excepthook
+
+        def act(window, journal, bridge) -> None:
+            def broken() -> None:
+                raise ValueError("private words")
+
+            def end() -> None:
+                texts.append("\n".join(path.read_text("utf-8") for path in
+                                       (journal.new_updater.call_args.args[0] / "problem-logs").glob("*.txt")))
+                window.close()
+
+            window.settings.send_logs = True
+            window.settings_changed.emit(window.settings)
+            app.QTimer.singleShot(20, broken)
+            app.QTimer.singleShot(150, end)
+
+        with (mock.patch.object(app.problem_log, "PUBLIC_KEY", "UlNBMQ=="), mock.patch("sys.stderr"),
+              mock.patch.object(app.problem_log, "lock", return_value=b"box"),
+              mock.patch.object(app.ProblemLog, "_ask", lambda self, *what: asked.append(what[:2]) or 0)):
+            _, saved = self.run_main(act)
+        self.assertTrue(saved.send_logs)
+        self.assertRegex(texts[0], r"ERROR app: the window had a problem: ValueError at test_app\.py:\d+ broken\n")
+        self.assertNotIn("private", texts[0])
+        self.assertEqual({method for method, _ in asked}, {"PUT"})
+        self.assertIs(sys.excepthook, before)
+        self.assertFalse([one for one in logging.getLogger("voicecaptions").handlers if isinstance(one, app.ProblemLog)])
 
     def test_when_a_look_is_due(self) -> None:
         hour, now = 3600, 1_800_000_000

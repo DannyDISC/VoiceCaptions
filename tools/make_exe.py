@@ -3,15 +3,14 @@
     python tools/make_exe.py              build the program in this folder
     python tools/make_exe.py out.zip      ... and also pack it for a GitHub release
 
-Run it with Python 3.12 from python.org, after "Download Files.bat". The exe is compiled by the
-C# compiler that is part of Windows. "Download Files.bat" gets the big speech models.
+Run it with Python 3.14, after "Download Files.bat". The folder "python" is made from the "embeddable package" of
+python.org, which must be in the folder "tools". The exe is compiled by the C# compiler that is part of Windows. "Download Files.bat" gets the big speech models.
 The optional translator and its model stay outside the release zip.
 """
 
 from __future__ import annotations
 
-import importlib.util
-import marshal
+import hashlib
 import os
 import shutil
 import struct
@@ -32,14 +31,16 @@ RUNTIME = ROOT / "python"
 EXE = ROOT / "Voice Captions.exe"
 COMPILER = Path(os.environ["SystemRoot"], "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe")
 
-# Parts of Python that the program never uses.
-SKIP_LIBRARY = {"site-packages", "test", "idlelib", "tkinter", "turtledemo", "ensurepip", "lib2to3", "__pycache__"}
-SKIP_MODULES = ("_test", "_ctypes_test", "_tkinter", "_msi", "tcl", "tk", "zlib1", "py.ico", "pyc.ico", "pyd.ico", "python_lib")
+# https://www.python.org/ftp/python/3.14.11/ has this file. The SHA-256 is also in the .spdx.json file there.
+PYTHON_ZIP = TOOLS / "python-3.14.11-embed-amd64.zip"
+PYTHON_SHA256 = "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964"
+# Parts of it that the program never uses.
+SKIP_PYTHON = {"pythonw.exe", "python.cat", "_remote_debugging.pyd", "libtommath.dll", "python314._pth"}
 
 IN_RELEASE = ["Voice Captions.exe", "Start Voice Captions.bat", "Download Files.bat", "README.md", "LICENSE",
               "THIRD-PARTY-NOTICES.md", "licenses", "run.py", "setup.py", "python", "voicecaptions",
               "models/silero_vad.onnx", "models/yamnet.onnx", "models/yamnet_class_map.csv",
-              "libs/installed.txt", "libs/_portaudiowpatch.cp312-win_amd64.pyd", "libs/openvr_api.dll"]
+              "libs/installed.txt", "libs/_portaudiowpatch.cp314-win_amd64.pyd", "libs/openvr_api.dll"]
 
 # Keep only the libraries we use. The launchers in libs/bin contain local paths.
 LIBRARIES = {"numpy", "numpy.libs", "onnxruntime", "pyaudiowpatch", "websocket"}
@@ -56,34 +57,23 @@ QT = {
 }
 
 
-def make_library(source: Path, target: Path) -> None:
-    """The library of Python in one zip. The same Python gives the same file each time, so an update can keep it."""
-    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as library:
-        for file in sorted(source.rglob("*.py")):
-            name = file.relative_to(source)
-            if SKIP_LIBRARY.isdisjoint(name.parts):
-                code = compile(file.read_bytes(), name.as_posix(), "exec", dont_inherit=True)
-                info = zipfile.ZipInfo(name.with_suffix(".pyc").as_posix(), (1980, 1, 1, 0, 0, 0))  # not the time of today
-                info.external_attr = 0o600 << 16
-                library.writestr(info, importlib.util.MAGIC_NUMBER + bytes(12) + marshal.dumps(code), zipfile.ZIP_DEFLATED)
-
-
 def make_runtime() -> None:
-    """The same layout as the "embeddable" Python from python.org."""
-    source = Path(sys.base_prefix)
-    if source.resolve() == RUNTIME.resolve():
-        raise SystemExit("Run this with the Python 3.12 from python.org: py -3.12 tools/make_exe.py")
+    """The Python of python.org, without the parts that the program never uses."""
+    if Path(sys.base_prefix).resolve() == RUNTIME.resolve():
+        raise SystemExit('Do not run this with the Python in the folder "python": that folder is made new.')
+    if not PYTHON_ZIP.is_file():
+        raise SystemExit(f'Put "{PYTHON_ZIP.name}" from python.org into the folder "tools" first.')
+    if hashlib.sha256(PYTHON_ZIP.read_bytes()).hexdigest() != PYTHON_SHA256:
+        raise SystemExit(f'"{PYTHON_ZIP.name}" is not the file from python.org. Get it again.')
     if RUNTIME.exists():
         shutil.rmtree(RUNTIME)
     RUNTIME.mkdir()
-    for name in ("python.exe", "python312.dll", "python3.dll", "vcruntime140.dll", "vcruntime140_1.dll", "LICENSE.txt"):
-        shutil.copy2(source / name, RUNTIME)
-    for file in (source / "DLLs").iterdir():
-        if file.is_file() and not file.name.startswith(SKIP_MODULES):
-            shutil.copy2(file, RUNTIME)
-    make_library(source / "Lib", RUNTIME / "python312.zip")
+    with zipfile.ZipFile(PYTHON_ZIP) as package:
+        for name in package.namelist():
+            if name not in SKIP_PYTHON:
+                package.extract(name, RUNTIME)
     # Python looks only here: never in the Python, or the settings, of the PC it runs on.
-    (RUNTIME / "python312._pth").write_text("python312.zip\n.\n", encoding="utf-8")
+    (RUNTIME / "python314._pth").write_text("python314.zip\n.\n", encoding="utf-8")
 
 
 def make_icon(target: Path) -> None:
@@ -137,7 +127,7 @@ def _release_candidate(file: Path) -> bool:
         if name.startswith(("llama", "ggml", "mtmd.", "libomp.")):
             return False
     if relative.parts[0] == "python":
-        return len(relative.parts) == 2 and (name in {"python.exe", "python312.zip", "python312._pth", "license.txt"}
+        return len(relative.parts) == 2 and (name in {"python.exe", "python314.zip", "python314._pth", "license.txt"}
                                              or file.suffix.lower() in {".pyd", ".dll"})
     if relative.parts[0] == "voicecaptions":
         return file.suffix == ".py" or relative.parts[1] == "voices" and file.suffix in {".mp3", ".json"}
@@ -174,8 +164,8 @@ def make_release(target: Path) -> None:
 
 
 def main() -> None:
-    if sys.version_info[:2] != (3, 12):
-        raise SystemExit("This needs Python 3.12.")
+    if sys.version_info[:2] != (3, 14):
+        raise SystemExit("This needs Python 3.14.")
     make_runtime()
     make_exe()
     print(f"Made {EXE.name}")

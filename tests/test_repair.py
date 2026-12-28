@@ -110,7 +110,7 @@ class LocalRepairTest(unittest.TestCase):
     def test_release_includes_runtime_but_excludes_private_and_optional_files(self) -> None:
         self.assertEqual(run.bad_files(repair=True), [])
         self.cache()
-        keep = {"python/python312.zip", "python/python.exe", "voicecaptions/translation_files.py",
+        keep = {"python/python314.zip", "python/python.exe", "voicecaptions/translation_files.py",
                 "licenses/Apache-2.0.txt", "libs/numpy/__init__.py"}
         skip = {"settings.json", "log.txt", "crash.txt", "models/large.gguf", "models/large.gguf.part",
                 "models/foreign.onnx", "engine/bin/Release/llama-server.exe", "engine/translator/ggml.dll",
@@ -259,51 +259,39 @@ class GuidedRepairTest(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), b"good")
 
 
-class LibraryTest(unittest.TestCase):
+class RuntimeTest(unittest.TestCase):
     """The build of the folder python, with small stand-ins and never in the real folder."""
 
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.source, self.runtime = self.root / "source", self.root / "python"
-        for name, text in {
-            "vc_simple.py": "WORDS = frozenset({'one', 'two', 'three'})\nHOME = __file__\n",
-            "vc_pack/__init__.py": "", "vc_pack/Zebra.py": "NUMBER = 1\n", "vc_pack/inner.py": "from . import Zebra\n",
-            "test/vc_wrong.py": "", "vc_pack/test/vc_wrong.py": "", "site-packages/vc_wrong.py": "", "vc_pack/note.txt": "",
-        }.items():
-            path = self.source / "Lib" / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-        (self.source / "DLLs").mkdir()
-        for name in ("python.exe", "python312.dll", "python3.dll", "vcruntime140.dll", "vcruntime140_1.dll", "LICENSE.txt",
-                     "DLLs/select.pyd", "DLLs/_testcapi.pyd", "DLLs/tcl86t.dll"):
-            (self.source / name).write_bytes(name.encode())
+        self.package, self.runtime = self.root / "python.zip", self.root / "python"
+        self.names = ["python.exe", "python314.dll", "python314.zip", "LICENSE.txt", "select.pyd"]
+        with zipfile.ZipFile(self.package, "w") as package:
+            for name in [*self.names, *make_exe.SKIP_PYTHON]:
+                package.writestr(name, name)
+        self.enterContext(mock.patch.multiple(make_exe, RUNTIME=self.runtime, PYTHON_ZIP=self.package,
+                                              PYTHON_SHA256=digest(self.package.read_bytes())))
 
-    def build(self, year: int) -> dict[str, bytes]:
-        now = time.struct_time((year, 12, 27, 13, 14, 15, 0, 1, 0))
-        with (mock.patch.object(make_exe, "RUNTIME", self.runtime), mock.patch.object(sys, "base_prefix", str(self.source)),
-              mock.patch.object(time, "localtime", return_value=now)):
+    def test_only_what_the_program_needs(self) -> None:
+        self.runtime.mkdir()
+        (self.runtime / "python312.dll").write_bytes(b"old")
+        make_exe.make_runtime()
+        self.assertEqual({path.name for path in self.runtime.iterdir()}, {*self.names, "python314._pth"})
+        self.assertEqual((self.runtime / "select.pyd").read_bytes(), b"select.pyd")
+        self.assertEqual((self.runtime / "python314._pth").read_text(), "python314.zip\n.\n")
+
+    def test_a_wrong_file_changes_nothing(self) -> None:
+        self.runtime.mkdir()
+        (self.runtime / "python.exe").write_bytes(b"old")
+        self.package.write_bytes(self.package.read_bytes() + b"x")
+        with self.assertRaisesRegex(SystemExit, "not the file from python.org"):
             make_exe.make_runtime()
-        return {path.relative_to(self.runtime).as_posix(): path.read_bytes() for path in self.runtime.rglob("*")}
-
-    def test_two_builds_give_the_same_files(self) -> None:
-        first, second = self.build(2026), self.build(2031)
-        self.assertEqual({name: digest(data) for name, data in first.items()},
-                         {name: digest(data) for name, data in second.items()})
-        self.assertEqual(set(first), {"python.exe", "python312.dll", "python3.dll", "vcruntime140.dll", "vcruntime140_1.dll",
-                                      "LICENSE.txt", "select.pyd", "python312.zip", "python312._pth"})
-        with zipfile.ZipFile(self.runtime / "python312.zip") as library:
-            self.assertEqual(library.namelist(),
-                             ["vc_pack/__init__.pyc", "vc_pack/inner.pyc", "vc_pack/Zebra.pyc", "vc_simple.pyc"])
-            for info in library.infolist():
-                self.assertEqual((info.date_time, info.compress_type), ((1980, 1, 1, 0, 0, 0), zipfile.ZIP_DEFLATED))
-
-    def test_python_imports_from_the_library(self) -> None:
-        self.build(2026)
-        library = str(self.runtime / "python312.zip")
-        with mock.patch.dict(sys.modules), mock.patch.object(sys, "path", [library, *sys.path]):
-            simple, inner = importlib.import_module("vc_simple"), importlib.import_module("vc_pack.inner")
-        self.assertEqual((simple.WORDS, simple.HOME), ({"one", "two", "three"}, str(Path(library, "vc_simple.pyc"))))
-        self.assertEqual(inner.Zebra.NUMBER, 1)
+        self.package.unlink()
+        with self.assertRaisesRegex(SystemExit, "Put "):
+            make_exe.make_runtime()
+        with (mock.patch.object(sys, "base_prefix", str(self.runtime)), self.assertRaisesRegex(SystemExit, "Do not run this")):
+            make_exe.make_runtime()
+        self.assertEqual((self.runtime / "python.exe").read_bytes(), b"old")
 
 
 class MessageTest(unittest.TestCase):

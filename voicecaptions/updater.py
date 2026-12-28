@@ -21,7 +21,7 @@ import zipfile
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 
 from . import update_helper as helper
 
@@ -156,7 +156,7 @@ def _name_in_folder(info: zipfile.ZipInfo) -> str:
             or stat.S_IFMT(info.external_attr >> 16) not in (0, stat.S_IFREG, stat.S_IFDIR)   # links
             or info.flag_bits & 0x1 or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
             or any(part in ("", ".", "..") or part.endswith((" ", ".")) or re.search(r'[<>:"|?*\\\0-\x1f]|~\d', part)
-                   or PureWindowsPath(part).is_reserved() for part in parts)
+                   or os.path.isreserved(part) for part in parts)
             or helper.protected(name[len(TOP):])):
         raise _Problem("the zip has a file that does not belong there", BAD_RELEASE)
     return name[len(TOP):]

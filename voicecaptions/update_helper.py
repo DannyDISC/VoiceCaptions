@@ -98,7 +98,7 @@ def protected(name: str) -> bool:
     """Files of the person, and big files that no release has. An update never touches them."""
     name = name.lower()
     top = name.split("/")[0]
-    return (top in ("update", ".git", "crash.txt") or top.startswith(("settings.json", "log.txt"))
+    return (top in ("update", ".git", "crash.txt", "problem-logs") or top.startswith(("settings.json", "log.txt"))
             or name.startswith("engine/translator") or (top == "engine" and name.endswith(".zip"))
             or (top == "models" and (name.endswith((".bin", ".gguf", ".part")) or name.startswith("models/voices/"))))
 

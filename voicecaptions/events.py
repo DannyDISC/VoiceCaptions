@@ -125,6 +125,17 @@ class AiVoiceState:
 
 
 @dataclass(frozen=True)
+class LogNews:
+    """How it is with the problem log that can go to the developer, see problem_log.py."""
+
+    possible: bool       # this version can send
+    state: str           # a sentence for the person
+    sent: int = 0        # logs on the server that this PC can delete
+    text: str = ""       # what is sent
+    deleting: bool = False
+
+
+@dataclass(frozen=True)
 class Spoken:
     """What happened to the computer voice of a typed reply. The number is the one of the reply, 0 for a test."""
 

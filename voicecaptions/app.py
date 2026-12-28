@@ -8,6 +8,7 @@ import hashlib
 import logging
 import logging.handlers
 import re
+import sys
 import threading
 import time
 from collections import deque
@@ -24,12 +25,13 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QMessageBox
 import onnxruntime  # after PySide6, which brings the Visual C++ files that it needs
 
-from . import __version__, ai_voice, engines, found_voice, pc, translation_files
+from . import __version__, ai_voice, engines, found_voice, pc, problem_log, translation_files
 from .audio import AudioCapture, list_microphones, list_sources
 from .events import AiVoiceState, Caption, FoundVoice, FoundVoices, Reply, SoundEvent, Spoken, VoiceState
 from .languages import CAPTION_LANGUAGES, WINDOWS_LANGUAGES, code_of, ready_phrase
 from .live import LiveTranslation
 from .mic import Microphone
+from .problem_log import ProblemLog
 from .settings import Settings
 from .sounds import CATEGORIES, SoundDetector
 from .speech import LANGUAGES, MISSED, UNCLEAR, UNSURE, SpeechEngine, SpeechPipeline
@@ -93,6 +95,7 @@ class Bridge(QObject):
     voice_news = Signal(object)    # Spoken
     ai_voice = Signal(object)      # AiVoiceState
     found_voices = Signal(object)  # FoundVoices
+    problem_log = Signal(object)   # LogNews
     spoken = Signal(str)           # a finished sentence of the person who uses this program
 
 
@@ -1368,6 +1371,14 @@ def set_up_log(root: Path) -> None:
     )
 
 
+def choices(s: Settings) -> str:
+    """What is on, for the log. No names, and no language: it can say where a person comes from."""
+    on = {"captions": s.captions, "live words": s.live, "live translation": s.live_translate, "sounds": s.sounds,
+          "translator": s.needs_translator(), "VRChat": s.vrchat, "microphone": s.speak, "voice": s.voice,
+          "VR panel": s.vr_panel, "safe graphics": s.safe_graphics}
+    return f"AI {s.model}, engine {s.graphics}, on: {', '.join(name for name, value in on.items() if value) or 'nothing'}"
+
+
 def is_only_copy(root: Path) -> bool:
     """False when Voice Captions is already open from this folder.
 
@@ -1396,6 +1407,16 @@ def main(root: Path) -> int:
         return 0
 
     set_up_log(root)
+    bridge = Bridge()
+    sender = ProblemLog(root, bridge.problem_log.emit)
+    logging.getLogger("voicecaptions").addHandler(sender)
+    before = sys.excepthook
+
+    def problem(kind, error, place) -> None:   # in the window's thread. Never the words of the error, see problem_log.py
+        log.error("the window had a problem: %s", problem_log.trace(error))
+        before(kind, error, place)
+
+    sys.excepthook = problem
     log.info("started: %s", pc.describe().replace("\n", " | "))
     onnxruntime.disable_telemetry_events()
     settings_path = root / "settings.json"
@@ -1403,7 +1424,7 @@ def main(root: Path) -> int:
     if not settings_path.exists():
         settings.model = pc.suggested_model()
 
-    bridge = Bridge()
+    log.info("choices: %s", choices(settings))
     controller = Controller(root, settings, bridge)
     window = CaptionWindow(settings, LANGUAGES, CATEGORIES, list_sources, list_microphones)
     updater = Updater(root, __version__, bridge.update.emit)
@@ -1440,7 +1461,8 @@ def main(root: Path) -> int:
 
     def changed(new: Settings) -> None:
         controller.apply(new)
-        save(new)
+        save(new)   # first, so that a "no" is never lost
+        sender.set_on(new.send_logs)
 
     window.settings_changed.connect(changed)
     window.repair_requested.connect(controller.repair_translation)
@@ -1458,6 +1480,9 @@ def main(root: Path) -> int:
     window.find_voices.connect(controller.find_voices)
     bridge.found_voices.connect(window.show_found_voices)
     bridge.ai_voice.connect(window.show_ai_voice)
+    bridge.problem_log.connect(window.show_problem_log)
+    window.delete_logs.connect(sender.delete)
+    window.look_logs.connect(sender.look)
     window.open_link.connect(lambda link: QDesktopServices.openUrl(QUrl(link)))
     rest = QTimer(window, interval=REST_AFTER, singleShot=True)
     rest.timeout.connect(controller.rest)
@@ -1503,10 +1528,17 @@ def main(root: Path) -> int:
     window.show()
     save(settings)  # now, so that a folder that cannot be written is noticed at the start
     controller.start()
+    try:
+        sender.start(settings.send_logs)
+    except Exception:   # captions are more important
+        log.exception("the problem log could not start")
     started.start()
     QTimer.singleShot(LOOK_AFTER, window, look_for_update)
     code = app.exec()
     controller.stop()
+    sender.stop()
+    logging.getLogger("voicecaptions").removeHandler(sender)
+    sys.excepthook = before
     if not restart:
         updater.stop()
     elif not updater.launch():

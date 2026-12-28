@@ -5,7 +5,7 @@ It works with VRChat, Discord, YouTube, games and other programs. Captions can h
 You can type or speak replies for VRChat, also in up to three other languages at once.
 The speech AI and the translator run on your own PC. Sound and captions stay there. Only your own replies go to VRChat, and captions when you turn that on.
 
-> **This is a dev version (1.10.0-dev), not a finished program.** Until now it ran on only two PCs: one with
+> **This is a dev version (1.12.0-dev), not a finished program.** Until now it ran on only two PCs: one with
 > AMD Radeon RX 7900 XT, AMD Ryzen 7 7800X3D and Windows 11, and the PC of a tester with **NVIDIA GeForce RTX 4090** and a modern
 > **Intel** processor. Others should work, but **nobody has tested them yet**.
 > If you try it, please [tell us how it went](#help-to-test).
@@ -313,7 +313,8 @@ Swear words are not hidden.
 ## Good to know
 
 - Voice Captions does not save sound, captions or what you type. Only your ready sentences are saved, on your PC.
-- It uses the internet only for downloads and for the voice search that you start, and to look for a new version. VRChat sends your chatbox to the people near you.
+- It uses the internet only for downloads and for the voice search that you start, to look for a new version, and for the
+  [problem logs](#problem-logs) if you turn them on. VRChat sends your chatbox to the people near you.
 - Captions can be wrong, sometimes also without a (?). Do not use them for medical or emergency talk.
 - When people talk at the same time, you often get only the loudest person. It does not show who talks.
 - When people answer each other very fast in two languages, the words of one of them can be missing.
@@ -342,6 +343,26 @@ Swear words are not hidden.
 | "The path of this folder is too long" | Move the whole folder to a place with a shorter path, for example your Desktop. |
 | "The update did not work. Your old version is back." | Restart your PC, then choose **Settings > Updates > Check now**. Or [update by hand](#updates). |
 | Something else | `log.txt` in this folder has the errors. If the program did not open, look for `crash.txt`. They never have words that people said or typed. But they can have a name, for example the name of your headset. Delete names before you send them. |
+
+## Problem logs
+
+You can help without writing a report: **Settings > Problem logs > Send problem logs**. **It is off until you turn it on.**
+
+| Question | Answer |
+|---|---|
+| What is sent? | Problems since the program was opened, the date, times in seconds, the version of this program, Windows, your processor, your graphics card and its driver, and which parts of this program are on and ready. **Show what is sent** shows you the text. |
+| What is never sent? | Captions, your typed words, your phrases, sound, your name, folders, languages, and the names of your headset and microphone. `log.txt` is not sent. |
+| Who reads it? | The developer (DannyDISC), and Claude, an AI of Anthropic that helps to repair the program. |
+| Where is it? | At Cloudflare, under app.dannydeaf.com. Your PC locks the text before it leaves. Only the developer has the key, so Cloudflare cannot read it. |
+| Your internet address? | Cloudflare sees it, as every website does. We do not save it, only a scrambled number of it, so that nobody can send too much. It is deleted after about one day. Only if somebody sends far too much, or attacks the server, Cloudflare blocks them and notes their address for some time. |
+| How long? | Each log is deleted after 30 days. Cloudflare can keep a backup for up to 30 more days: of the locked logs, and of the scrambled numbers. |
+| Can I stop it? | Yes, at any time. What is not sent yet is then deleted from your PC. **Delete my logs** also deletes the ones that you sent. |
+
+Each start of the program has a new random number, and no name. But two logs with the same processor, graphics card and driver are
+probably from the same PC. We cannot find your logs for you: only your PC knows their numbers. What waits to be sent is in the folder
+`problem-logs`, as normal text that you can read.
+
+The code of the server is in [log-server](log-server/worker.js).
 
 ## Help to test
 
@@ -379,7 +400,7 @@ Google, Microsoft, Tencent, Zyphra, OpenBMB, NVIDIA, AMD or Intel. The code was 
 | YAMNet (sound labels) | Google, converted by audiomagic | Apache 2.0 |
 | Silero VAD (hears when someone talks) | Silero | MIT |
 | Qt® for Python (the window) | The Qt Company | LGPL 3 |
-| Python 3.12 (runs the program, in the folder `python`) | Python Software Foundation | PSF |
+| Python 3.14 (runs the program, in the folder `python`) | Python Software Foundation | PSF |
 
 You do not need to install Python.
 
@@ -399,10 +420,12 @@ there is no such button. The program cannot run on that PC while Smart App Contr
 
 ## Build it from the code
 
-You need Python 3.12 from python.org.
+You need Python 3.14 (64-bit) from python.org.
 
 1. Double click **Download Files.bat**. It gets all parts (about 1.8 GB).
-2. Run `py -3.12 tools/make_exe.py`. It makes **Voice Captions.exe** and the folder `python`.
+2. Put `python-3.14.11-embed-amd64.zip` into the folder `tools`. It is on
+   [python.org](https://www.python.org/downloads/release/python-31411/), with the name "Windows embeddable package (64-bit)".
+3. Run `py -3.14 tools/make_exe.py`. It makes **Voice Captions.exe** and the folder `python`.
    With a file name behind it, such as `VoiceCaptions.zip`, it also makes the zip for a release.
 
 A folder with `.git` in it does not update itself. Use git there.

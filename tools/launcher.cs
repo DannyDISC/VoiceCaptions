@@ -29,7 +29,7 @@ static class Launcher
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern int MessageBoxW(IntPtr window, string text, string title, uint type);
 
-    [DllImport("python312.dll", CallingConvention = CallingConvention.Cdecl)]
+    [DllImport("python314.dll", CallingConvention = CallingConvention.Cdecl)]
     static extern int Py_Main(
         int count, [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.LPWStr)] string[] arguments);
 
@@ -43,7 +43,7 @@ static class Launcher
         // The DLLs are loaded here, because other parts ask for them by name only, and Windows
         // does not look in the "python" folder. Without the other files Python would end silently.
         foreach (string name in new[] {
-            "vcruntime140.dll", "vcruntime140_1.dll", "python312.dll", "python3.dll", "python312.zip",
+            "vcruntime140.dll", "vcruntime140_1.dll", "python314.dll", "python3.dll", "python314.zip",
             "_ctypes.pyd", "libffi-8.dll", "_socket.pyd", "select.pyd", "..\\run.py", "..\\setup.py" })
         {
             string path = Path.GetFullPath(Path.Combine(root, "python", name));

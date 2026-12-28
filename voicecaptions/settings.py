@@ -99,6 +99,9 @@ class Settings:
     xs_captions: bool = False
     xs_trouble: bool = True          # say when captions stopped, and when they work again
 
+    # Send problems to the developer, see problem_log.py. Only after the person said yes
+    send_logs: bool = False
+
     # New versions
     check_updates: bool = True       # look on GitHub once a day, see update_check_due in app.py
     update_checked: int = 0          # time.time() of the last look

@@ -668,8 +668,8 @@ class RealPlaybackTest(unittest.TestCase):
         for library in home.glob("*.dll"):
             shutil.copy(library, cls.folder)
         (cls.folder / "pyvenv.cfg").write_text(f"home = {home}\n", encoding="utf-8")
-        if (home / "python312._pth").is_file():   # the Python that comes with the exe finds its parts this way
-            (cls.folder / "python312._pth").write_text(f"{home}\\python312.zip\n{home}\n", encoding="utf-8")
+        if (home / "python314._pth").is_file():   # the Python that comes with the exe finds its parts this way
+            (cls.folder / "python314._pth").write_text(f"{home}\\python314.zip\n{home}\n", encoding="utf-8")
         cls.clip = signal(6)
         cls.clip_path = cls.write("clip.wav", 6, 48000)
 

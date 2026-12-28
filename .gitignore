@@ -11,5 +11,12 @@
 /settings.json
 /log.txt*
 /crash.txt
+/problem-logs/
 /update/
 __pycache__/
+
+# The server for the logs: made by the Cloudflare CLI
+/log-server/node_modules/
+/log-server/.cloudflare/
+/log-server/.wrangler/
+/log-server/.dev.vars

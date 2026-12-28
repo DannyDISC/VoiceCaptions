@@ -55,7 +55,7 @@ def version_file(version: str) -> bytes:
 OLD_FILES = {
     "Voice Captions.exe": b"old exe", "Start Voice Captions.bat": b"start", "README.md": b"old readme",
     "LICENSE": b"licence", "run.py": b"old run", "setup.py": b"old setup",
-    "python/python.exe": b"python", "python/python312.dll": b"old dll", "python/gone.pyd": b"old part",
+    "python/python.exe": b"python", "python/python314.dll": b"old dll", "python/gone.pyd": b"old part",
     "voicecaptions/__init__.py": version_file(OLD), "voicecaptions/app.py": b"old app",
     "voicecaptions/updater.py": b"old updater", "voicecaptions/update_helper.py": b"helper",
     "voicecaptions/gone.py": b"old code", "voicecaptions/__pycache__/app.cpython-312.pyc": b"old cache",
@@ -77,7 +77,7 @@ PERSON = {
 NEW_FILES = {
     "Voice Captions.exe": b"new exe", "Start Voice Captions.bat": b"start", "README.md": b"new readme",
     "LICENSE": b"licence", "run.py": b"new run", "setup.py": b"new setup", "assets/deep/new.txt": b"new",
-    "python/python.exe": b"python", "python/python312.dll": b"new dll", "python/added.pyd": b"new part",
+    "python/python.exe": b"python", "python/python314.dll": b"new dll", "python/added.pyd": b"new part",
     "voicecaptions/__init__.py": version_file(NEW), "voicecaptions/app.py": b"new app",
     "voicecaptions/updater.py": b"new updater", "voicecaptions/update_helper.py": b"helper",
     "voicecaptions/added.py": b"new code", "libs/installed.txt": b"parts", PLUGIN: b"plugin",
@@ -976,7 +976,7 @@ class ChangeTests(HelperCase):
         """A running program cannot be replaced, but Windows lets it change its name."""
         self.good = False
         real, running = helper.undo, []
-        exe = self.root / "python" / "python312.dll"
+        exe = self.root / "python" / "python314.dll"
 
         def undo(*arguments, **more) -> bool:
             shutil.copyfile(Path(sys.executable).with_name("python3.dll"), exe)
@@ -1400,7 +1400,7 @@ class RealTests(unittest.TestCase):
         self.old = OLD_FOLDER | self.python | program
         self.new = self.release | PERSON
         self.processes: list[subprocess.Popen] = []
-        for name in ("python/python312.dll", "python/python.exe"):
+        for name in ("python/python314.dll", "python/python.exe"):
             self.assertIn(name, self.python)
         self.site.offer(make_zip(self.release))
 
@@ -1657,16 +1657,16 @@ class StartTests(unittest.TestCase):
             root, update = Path(folder), Path(folder, "update")
             with self.assertRaises(FileNotFoundError):
                 helper.make_helper(root)
-            write_all(root, {"update/new/python/python.exe": b"new", "update/new/python/python312.zip": b"new"})
+            write_all(root, {"update/new/python/python.exe": b"new", "update/new/python/python314.zip": b"new"})
             helper.make_helper(root)  # a folder without its own Python uses the new one
             self.assertEqual((update / "helper/python.exe").read_bytes(), b"new")
-            write_all(root, {"python/python.exe": b"old", "python/python312.zip": b"old", "python/sub/x": b"1"})
+            write_all(root, {"python/python.exe": b"old", "python/python314.zip": b"old", "python/sub/x": b"1"})
             helper.make_helper(root)
             self.assertEqual((update / "helper/python.exe").read_bytes(), b"new")  # complete, so it stays
-            (update / "helper/python312.zip").write_bytes(b"")
+            (update / "helper/python314.zip").write_bytes(b"")
             helper.make_helper(root)
             self.assertEqual({n: d for n, d in read_all(update / "helper").items() if n[-1] not in "yn"},
-                             {"python.exe": b"old", "python312.zip": b"old", "sub/x": b"1"})
+                             {"python.exe": b"old", "python314.zip": b"old", "sub/x": b"1"})
             self.assertEqual((update / "helper/update_helper.py").read_bytes(), Path(helper.__file__).read_bytes())
 
     def test_long_names(self) -> None:

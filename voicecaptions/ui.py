@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 
 from . import __version__
 from .events import (
-    AiVoiceState, Caption, FoundVoice, FoundVoices, Reply, SoundEvent, Source, Spoken, Voice, VoiceState,
+    AiVoiceState, Caption, FoundVoice, FoundVoices, LogNews, Reply, SoundEvent, Source, Spoken, Voice, VoiceState,
 )
 from .languages import (
     AI_VOICES, ARABIC_LETTERS, CAPTION_LANGUAGES, FINISHED_ONLY, GRAPHICS_ENGINES, WINDOWS_LANGUAGES, choose,
@@ -88,7 +88,7 @@ ICONS = {
     "pause": "\ue769", "play": "\ue768", "clear": "\ue74d", "settings": "\ue713", "back": "\ue72b",
     "refresh": "\ue72c", "check": "\ue73e", "copy": "\ue8c8", "send": "\ue724", "down": "\ue74b",
     "next": "\ue76c", "plus": "\ue710", "minus": "\ue738", "close": "\ue711",
-    "undo": "\ue7a7", "message": "\ue8bd", "language": "\ue774", "microphone": "\ue720", "edit": "\ue70f",
+    "undo": "\ue7a7", "message": "\ue8bd", "language": "\ue774", "microphone": "\ue720", "edit": "\ue70f", "eye": "\ue890",
 }
 
 STYLE = f"""
@@ -1966,6 +1966,75 @@ class NotesPage(Page):
         self.notes.parentWidget().setVisible(bool(version))
 
 
+class LogPage(Page):
+    """Sending problems to the developer: what it means, yes or no, what is sent, and delete it again."""
+
+    changed = Signal(bool)
+    look = Signal()
+    delete = Signal()
+
+    def __init__(self) -> None:
+        super().__init__("Problem logs")
+        box = self.card("Help to repair problems", "This is off until you turn it on. Then the program sends its problems "
+                        "to the developer (DannyDISC on GitHub), so you do not need to write a report.")
+        self.on = Row("switch", "Send problem logs")
+        self.on.clicked.connect(self.changed)
+        box.addWidget(self.on)
+        self.state = _label("", "note", wrap=True)
+        self.state.setContentsMargins(16, 4, 16, 8)
+        box.addWidget(self.state)
+        for title, note in (
+                ("What is sent", "Problems since the program was opened, the date, times in seconds, the version of this program, "
+                                 "Windows, your processor, your graphics card and its driver, and which parts of this "
+                                 "program are on and ready."),
+                ("What is never sent", "Captions, your typed words, your phrases, sound, your name, folders, languages, and "
+                                       "the names of your headset and microphone."),
+                ("Who reads it", "The developer, and Claude, an AI of Anthropic that helps to repair the program. The log is "
+                                 "locked on your PC, and only the developer has the key. It is stored at Cloudflare, which "
+                                 "cannot open it. Cloudflare sees your internet address, as every website does. We do not "
+                                 "save it, only a scrambled number of it, so that nobody can send too much. It is deleted "
+                                 "after about one day. Only if somebody sends far too much, or attacks the server, "
+                                 "Cloudflare blocks them and notes their address for some time."),
+                ("How long", "Each log is deleted after 30 days. You can turn this off or delete your logs at any time. "
+                             "Cloudflare can keep a backup for up to 30 more days, also of the scrambled numbers.")):
+            self.card(title, note)
+        box = self.card("Your logs")
+        self.show_text = _button("Show what is sent", "eye")
+        self.show_text.clicked.connect(self._show_text)
+        self.remove = _button("Delete my logs", "clear")
+        self.remove.clicked.connect(self.delete)
+        line = QVBoxLayout()   # one under the other: both do not fit into a narrow window
+        line.setContentsMargins(16, 4, 16, 8)
+        for button in (self.show_text, self.remove):
+            line.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)
+        box.addLayout(line)
+        self.text = _label("", "pc", wrap=True)
+        self.text.setMinimumWidth(1)
+        self.text.setContentsMargins(16, 4, 16, 8)
+        self.text.hide()
+        box.addWidget(self.text)
+        self.finish()
+
+    def open(self) -> None:
+        self.text.hide()
+        self.show_text.setText("Show what is sent")
+        self.area.verticalScrollBar().setValue(0)
+        self.look.emit()
+
+    def _show_text(self) -> None:
+        self.text.setVisible(self.text.isHidden())
+        self.show_text.setText("Show what is sent" if self.text.isHidden() else "Hide it")
+        self.look.emit()
+
+    def tell(self, news: LogNews) -> None:
+        self.state.setText(news.state)
+        self.remove.setEnabled(news.sent > 0 and not news.deleting)
+        rows = news.text.splitlines()
+        first = "This is the text of this start of the program" + (", the newest 200 lines" if len(rows) > 200 else "")
+        words = "\n".join([first + ":", *map(_clean, rows[-200:])]) if rows else "Nothing yet."
+        self.text.setText(re.sub(r"\S{20}(?=\S)", "\\g<0>\u200b", words))
+
+
 class SourcePage(Page):
     picked = Signal(str)
     _listed = Signal(int, object)  # number of the question, then the sources, or None when it failed
@@ -2372,6 +2441,7 @@ class SettingsPage(Page):
     open_link = Signal(str)
     open_voices = Signal()
     open_find_voices = Signal()
+    open_logs = Signal()
     open_typed_language = Signal()
     changed = Signal(str, object)  # name of the setting, new value
     open_sources = Signal()
@@ -2589,6 +2659,13 @@ class SettingsPage(Page):
         self.update_panel.hide()
         box.addWidget(self.update_panel)
 
+        box = self.card("Problem logs")
+        self.logs = Row("link", "Send problem logs")
+        self.logs.clicked.connect(self.open_logs)
+        box.addWidget(self.logs)
+        self.logs_card = box.parentWidget()
+        self.logs_card.hide()   # until problem_log.py says that this version can send
+
         box = self.card("About", "This is a dev version, tested on very few PCs. If something is wrong, send this text "
                                  "with your report. It has no names and no captions.")
         self.delays: deque[float] = deque(maxlen=50)   # of the last captions, in seconds
@@ -2683,6 +2760,7 @@ class SettingsPage(Page):
         """Switches that do nothing at the moment are dimmed."""
         s = self._settings
         codes, replies = s.caption_languages(), _names(s.reply_languages())
+        self.logs.set_note("On" if s.send_logs else "Off")
         self.switches["captions"].set_note(
             "Turn this off if you only want to speak or type. Then the AI for captions and sounds is not loaded, and "
             "your game has more memory." if s.captions else
@@ -2845,6 +2923,8 @@ class SettingsPage(Page):
 class CaptionWindow(QWidget):
     settings_changed = Signal(object)
     repair_requested = Signal()
+    delete_logs = Signal()
+    look_logs = Signal()
     say = Signal(int, str)       # number of the reply, for show_reply_news
     say_in = Signal(int, str, str)  # the same, only in this language
     reply_in = Signal(str)       # the next reply goes to this language, "": the usual ones
@@ -2954,11 +3034,12 @@ class CaptionWindow(QWidget):
             for (_, name), title in zip(REPLY_CHOICES, ("Translate to", "Second language", "Third language"))}
         self.phrases_page = PhrasesPage()
         self.notes_page = NotesPage()
+        self.log_page = LogPage()
         self.pages = QStackedWidget(self)
         for page in (main, self.settings_page, self.source_page, self.language_page, self.replies_page, self.notes_page,
                      *self.caption_language_pages.values(), *self.reply_language_pages.values(),
                      self.mic_page, self.own_language_page, self.typed_language_page, self.voice_page,
-                     self.find_voices_page, self.phrases_page):
+                     self.find_voices_page, self.phrases_page, self.log_page):
             self.pages.addWidget(page)
         self._main = main
         outer = QVBoxLayout(self)
@@ -2996,6 +3077,10 @@ class CaptionWindow(QWidget):
         self.settings_page.open_find_voices.connect(lambda: self.pages.setCurrentWidget(self.find_voices_page))
         self.find_voices_page.look.connect(self.find_voices)
         self.find_voices_page.pressed.connect(self._pressed_found_voice)
+        self.settings_page.open_logs.connect(self._open_logs)
+        self.log_page.changed.connect(lambda on: self._change("send_logs", on))
+        self.log_page.look.connect(self.look_logs)
+        self.log_page.delete.connect(self._delete_logs)
         self.settings_page.open_sources.connect(self._open_sources)
         self.settings_page.open_languages.connect(self._open_languages)
         self.settings_page.open_caption_languages.connect(self._open_caption_languages)
@@ -3021,7 +3106,7 @@ class CaptionWindow(QWidget):
         for name, page in self.caption_language_pages.items():
             page.picked.connect(lambda code, name=name: self._picked(name, code))
         for page in (self.source_page, self.language_page, self.mic_page, self.own_language_page, self.typed_language_page,
-                     self.voice_page, self.find_voices_page, *self.caption_language_pages.values()):
+                     self.voice_page, self.find_voices_page, self.log_page, *self.caption_language_pages.values()):
             page.back.connect(lambda: self.pages.setCurrentWidget(self.settings_page))
 
         self._restore_geometry()
@@ -3255,6 +3340,21 @@ class CaptionWindow(QWidget):
 
     def show_reply_news(self, reply: Reply) -> None:
         self.view.show_reply_news(reply)
+
+    def show_problem_log(self, news: LogNews) -> None:
+        self.settings_page.logs_card.setVisible(news.possible)
+        self.log_page.tell(news)
+
+    def _open_logs(self) -> None:
+        self.log_page.on.setChecked(self.settings.send_logs)
+        self.log_page.open()
+        self.pages.setCurrentWidget(self.log_page)
+
+    def _delete_logs(self) -> None:
+        self.log_page.on.setChecked(False)
+        if self.settings.send_logs:
+            self._change("send_logs", False)
+        self.delete_logs.emit()
 
     def show_voice_state(self, state: VoiceState) -> None:
         self.settings_page.set_voice_state(state)

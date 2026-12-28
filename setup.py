@@ -1,6 +1,6 @@
 """Downloads everything Voice Captions needs, and checks every file.
 
-Run it with Python 3.12:   python setup.py
+Run it with Python 3.14:   python setup.py
 It is safe to run again: files that are already correct are skipped, and a
 download that stopped half way continues where it stopped.
 
@@ -413,8 +413,8 @@ def fetch_certificate() -> None:
 
 
 def main() -> None:
-    if sys.version_info[:2] != (3, 12):
-        raise SystemExit("Voice Captions needs Python 3.12 (you are on %d.%d)." % sys.version_info[:2])
+    if sys.version_info[:2] != (3, 14):
+        raise SystemExit("Voice Captions needs Python 3.14 (you are on %d.%d)." % sys.version_info[:2])
     print("1/3 Python parts", flush=True)
     install_packages()
     if not runtime_sources_good():
