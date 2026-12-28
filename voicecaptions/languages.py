@@ -43,6 +43,45 @@ def code_of(name: str) -> str:
     return _CODES.get(name, "")
 
 
+# The ready sentences at the first start, and their translations. The translator made some of them rude or wrong. These
+# fit a man and a woman, and are polite. They were not checked by people who speak the languages.
+PHRASES = ("I am deaf. I read captions.", "Please say it again, slowly.", "One person at a time, please.",
+           "Wait, I am typing.", "Thank you!", "I will be right back.")
+_PHRASES_IN = {
+    "de": ("Ich bin gehörlos. Ich lese Untertitel.", "Bitte sag es noch einmal, langsam.",
+           "Bitte einer nach dem anderen.", "Warte, ich tippe gerade.", "Danke!", "Ich bin gleich wieder da."),
+    "es": ("Soy una persona sorda. Leo los subtítulos.", "Repítelo despacio, por favor.", "De uno en uno, por favor.",
+           "Espera, estoy escribiendo.", "¡Gracias!", "Vuelvo enseguida."),
+    "fr": ("Je suis une personne sourde. Je lis les sous-titres.", "Répétez lentement, s'il vous plaît.",
+           "Une personne à la fois, s'il vous plaît.", "Attendez, j'écris.", "Merci !", "Je reviens tout de suite."),
+    "it": ("Sono una persona sorda. Leggo i sottotitoli.", "Ripeti lentamente, per favore.",
+           "Uno alla volta, per favore.", "Aspetta, sto scrivendo.", "Grazie!", "Torno subito."),
+    "ja": ("私は耳が聞こえません。字幕を読んでいます。", "もう一度ゆっくり話してください。", "一人ずつ話してください。",
+           "ちょっと待ってください、入力中です。", "ありがとうございます！", "すぐ戻ります。"),
+    "ko": ("저는 청각장애인이에요. 자막을 읽고 있어요.", "다시 한번 천천히 말씀해 주세요.", "한 분씩 말씀해 주세요.",
+           "잠시만요, 입력하고 있어요.", "감사합니다!", "금방 돌아올게요."),
+    "nl": ("Ik ben doof. Ik lees ondertitels.", "Zeg het nog eens, langzaam alsjeblieft.",
+           "Eén persoon tegelijk, alsjeblieft.", "Wacht even, ik ben aan het typen.", "Dank je wel!", "Ik ben zo terug."),
+    "pl": ("Jestem osobą głuchą. Czytam napisy.", "Proszę powtórzyć powoli.", "Proszę mówić po kolei.",
+           "Chwileczkę, piszę.", "Dziękuję!", "Zaraz wracam."),
+    "pt": ("Sou uma pessoa surda. Leio as legendas.", "Por favor, repita devagar.", "Uma pessoa de cada vez, por favor.",
+           "Só um momento, estou escrevendo.", "Agradeço muito!", "Já volto."),
+    "ru": ("Я не слышу. Я читаю субтитры.", "Повторите, пожалуйста, медленнее.", "Пожалуйста, говорите по одному.",
+           "Подождите, я печатаю.", "Спасибо!", "Я скоро вернусь."),
+    "tr": ("İşitme engelliyim. Altyazıları okuyorum.", "Lütfen yavaşça tekrar söyleyin.",
+           "Lütfen teker teker konuşun.", "Bekleyin, yazıyorum.", "Teşekkürler!", "Hemen döneceğim."),
+    "uk": ("Я не чую. Я читаю субтитри.", "Повторіть, будь ласка, повільніше.", "Будь ласка, говоріть по одному.",
+           "Зачекайте, я друкую.", "Дякую!", "Я скоро повернуся."),
+    "zh": ("我是聋人，我在看字幕。", "请再慢慢说一遍。", "请一个一个说。", "请等一下，我在打字。", "谢谢！", "我马上回来。"),
+    "zh-TR": ("我是聾人，我在看字幕。", "請再慢慢說一次。", "請一個一個說。", "請等一下，我在打字。", "謝謝！", "我馬上回來。"),
+}
+
+
+def ready_phrase(text: str, code: str) -> str:
+    """The translation of a ready sentence that the person did not change, or ""."""
+    return _PHRASES_IN[code][PHRASES.index(text)] if text in PHRASES and code in _PHRASES_IN else ""
+
+
 # The translator writes these in Arabic letters. VRChat shows such letters broken.
 ARABIC_LETTERS = frozenset(("ar", "fa", "ur", "ug", "sd", "ps", "ckb", "kk"))
 

@@ -7,7 +7,7 @@ import os
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
-from .languages import CAPTION_LANGUAGES
+from .languages import CAPTION_LANGUAGES, PHRASES
 
 
 # The switch and the language of each choice, the first one first. One more needs its
@@ -19,8 +19,6 @@ REPLY_CHOICES = (("reply_translate", "reply_language"), ("reply_second", "reply_
 
 MAX_PHRASES = 12
 PHRASE_LETTERS = 144    # one message in VRChat
-PHRASES = ("I am deaf. I read captions.", "Please say it again, slowly.", "One person at a time, please.",
-           "Wait, I am typing.", "Thank you!", "I will be right back.")
 
 
 def tidy_phrases(phrases: list[str]) -> list[str]:

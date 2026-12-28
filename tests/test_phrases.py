@@ -20,7 +20,7 @@ from PySide6.QtGui import QKeyEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
-from voicecaptions import speech, ui  # noqa: E402
+from voicecaptions import languages, speech, ui  # noqa: E402
 from voicecaptions.events import Reply  # noqa: E402
 from voicecaptions.languages import CAPTION_LANGUAGES, code_of  # noqa: E402
 from voicecaptions.settings import MAX_PHRASES, PHRASE_LETTERS, PHRASES, Settings, tidy_phrases  # noqa: E402
@@ -258,6 +258,28 @@ class ControllerTest(test_app.TranslatedCase):
         self.controller.say(1, "How are you?", "ko")
         self.controller.say(2, "How are you?")
         self.assertEqual([asked[1] for asked in self.translator.asked], ["ko", "ru"])
+
+    def test_the_first_sentences_have_fixed_translations(self) -> None:
+        self.controller._translator = None                            # it is still starting
+        self.controller.say(1, PHRASES[0], "ko")
+        self.assertEqual(self.sent, [["저는 청각장애인이에요. 자막을 읽고 있어요."]])
+        self.assertEqual((self.news[-1].language, self.news[-1].failed), ("Korean", False))
+        self.controller._translator = self.translator
+        self.change(reply_language="de", reply_second=True, reply_second_language="hu")
+        self.controller.say(2, PHRASES[4])                            # one fixed, the other from the translator
+        self.assertEqual([asked[1] for asked in self.translator.asked], ["hu"])
+        self.controller.say(3, PHRASES[4] + "!", "ko")                # the person changed it
+        self.assertEqual([asked[1] for asked in self.translator.asked][1:], ["ko"])
+
+    def test_the_fixed_translations_are_complete(self) -> None:
+        self.assertLessEqual(set(languages._PHRASES_IN), set(CAPTION_LANGUAGES))
+        for code, texts in languages._PHRASES_IN.items():
+            self.assertEqual((len(texts), len(set(texts))), (len(PHRASES), len(PHRASES)), code)
+            for text, own in zip(texts, PHRASES):
+                self.assertEqual(text, " ".join(text.split()))
+                self.assertLessEqual(len(text), PHRASE_LETTERS // 2)
+                self.assertEqual(languages.ready_phrase(own, code), text)
+        self.assertEqual(languages.ready_phrase(PHRASES[0], "hu") + languages.ready_phrase("Hi", "ko"), "")
 
     def test_the_translator_runs_for_it_and_goes_again(self) -> None:
         self.change(reply_translate=False)

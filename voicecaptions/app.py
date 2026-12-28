@@ -27,7 +27,7 @@ import onnxruntime  # after PySide6, which brings the Visual C++ files that it n
 from . import __version__, ai_voice, engines, found_voice, pc, translation_files
 from .audio import AudioCapture, list_microphones, list_sources
 from .events import AiVoiceState, Caption, FoundVoice, FoundVoices, Reply, SoundEvent, Spoken, VoiceState
-from .languages import CAPTION_LANGUAGES, WINDOWS_LANGUAGES, code_of
+from .languages import CAPTION_LANGUAGES, WINDOWS_LANGUAGES, code_of, ready_phrase
 from .live import LiveTranslation
 from .mic import Microphone
 from .settings import Settings
@@ -1186,6 +1186,9 @@ class Controller:
             if reply.news is not None:
                 break  # it left already
             answer = partial(self._on_answer, reply, code)
+            if ready := ready_phrase(text, code):
+                answer(ready)
+                continue
             # A third language waits until the translator has done the first two of every reply.
             if translator is None or not translator.submit(text, code, answer, "reply", place > 1):
                 answer(None)

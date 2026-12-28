@@ -91,6 +91,9 @@ room and when it comes within 2 seconds. When people talk fast, it is often left
 Press **Phrases** at the reply box and then a sentence, for example "I am deaf. I read captions." It goes to VRChat at once.
 It is a reply like the ones that you type: it is translated when you turned that on, and the computer voice says it.
 
+The six sentences at the start have fixed translations in 14 languages, because the AI made some of them rude or wrong. For all
+other sentences and languages, the AI translates. If you speak one of the languages, please tell us about mistakes.
+
 Press **Change** to write your own sentences, up to 12. Press **Done** at the end. They are saved only on your PC, in `settings.json`.
 
 ## Translate your replies
