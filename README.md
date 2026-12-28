@@ -108,9 +108,10 @@ You type in your own language, and the VRChat chatbox shows your words in one, t
 | You see | It means |
 |---|---|
 | **Translating** | The translator is still working. Nothing was sent yet. |
+| **Waiting** | Your words need no translation. They go out after the message before them. |
 | **You typed** | Your own words. The green words above them were sent to VRChat. |
 | **It means** | The sent words of the first language, translated back to your caption language. So you can notice a wrong translation. |
-| **Not translated. Your own words were sent.** | The translation did not work, or it took longer than 7 seconds. |
+| **Not translated. Your own words were sent.** | The translation did not work, or it took longer than 7 seconds (15 when the translator had to start first). |
 | **Korean did not work. The rest was sent.** | Only this language is missing. |
 | **The first language did not work. Your own words were sent in its place.** | The other languages were sent too, under your own words. |
 | **Sent in 2 parts** | It was too long for one message. The parts show one after the other. |
@@ -119,7 +120,8 @@ You type in your own language, and the VRChat chatbox shows your words in one, t
 **To answer only one time in another language:** press a caption of that person, and then **Reply in Korean** (or the language of
 that caption). Only your next reply goes to Korean, also a ready sentence. After that, your usual choice is back.
 To take it back before you send, press **Once · Cancel** at the reply box. The AI can be wrong about the language of a caption, so look at it first.
-The button is not there for the language of your own captions, because you probably type in it. If you type in another one, use **Translate my replies**.
+The button is not there for the language that your replies go to anyway. Without translation, that is the language that you type:
+the one that you chose for the computer voice, or else the language of your captions.
 This needs the translator too. If it was not running, your reply waits a few seconds for its start. It stops again about a minute after your reply.
 
 **Short messages are best.** One VRChat message has room for 144 letters. For three languages in one message, type up to

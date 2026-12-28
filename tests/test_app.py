@@ -526,7 +526,7 @@ class RepliesTest(TranslatedCase):
             self.controller.say(number, text)
         self.change(caption_language="de", reply_translate=False)   # these three are not lost
         self.controller.say(4, "four")
-        self.assertEqual([reply.sent for reply in self.news], [""] * 3)
+        self.assertEqual([(reply.sent, reply.waits) for reply in self.news], [("", False)] * 3 + [("", True)])
         requests, self.translator.asked = self.translator.asked, []
         requests[2][2]("три")
         requests[2][2]("drei")   # what is decided stays
@@ -534,7 +534,7 @@ class RepliesTest(TranslatedCase):
         self.assertEqual(self.sent, [])
         requests[0][2]("один")
         self.assertEqual(self.sent, [["один"], ["two"], ["три"], ["four"]])
-        self.assertEqual([(reply.id, reply.failed) for reply in self.news[3:]],
+        self.assertEqual([(reply.id, reply.failed) for reply in self.news[4:]],
                          [(1, False), (2, True), (3, False), (4, False)])
 
     def test_vrchat_off_drops_what_waits(self) -> None:

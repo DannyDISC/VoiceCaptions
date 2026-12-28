@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -24,6 +25,9 @@ from voicecaptions import languages, speech, ui  # noqa: E402
 from voicecaptions.events import Reply  # noqa: E402
 from voicecaptions.languages import CAPTION_LANGUAGES, code_of  # noqa: E402
 from voicecaptions.settings import MAX_PHRASES, PHRASE_LETTERS, PHRASES, Settings, tidy_phrases  # noqa: E402
+
+
+ui.DOUBLE_PRESS = 0  # the tests are faster than a person
 
 
 class SavedTest(unittest.TestCase):
@@ -255,6 +259,70 @@ class PageTest(test_ui.WindowCase):
         pump()
         self.assertTrue(w.settings_page.repair.isVisible())
 
+    def test_a_download_for_one_reply_stays_visible(self) -> None:
+        w = self.make()
+        w.set_status("translation", "off", "")
+        w._answer_in("ko")
+        w.set_status("translation", "missing", "Two files are missing.")
+        w._send_reply("Hello")                                        # the one reply is used up
+        w.open_settings()
+        pump()
+        self.assertEqual(w.translation_notice.text(), "The translator needs files. Open Settings.")
+        self.assertTrue(w.settings_page.repair.isVisible())
+        self.click(w.settings_page.repair)
+        for state, message in (("checking", ""), ("downloading", "5 MB"), ("error", "Download interrupted.")):
+            w.set_status("translation", state, message)
+            self.assertTrue(w.settings_page.translation.isVisible())
+            self.assertNotIn("Your", w.translation_notice.text() + w.settings_page.translation.text())
+        self.assertIn("Download interrupted.", w.settings_page.translation.text())
+        w.set_status("translation", "off", "")
+        self.assertTrue(w.translation_notice.isHidden())
+        self.assertFalse(w.settings_page.translator.isVisible())
+
+    def test_a_double_press_sends_only_what_was_chosen(self) -> None:
+        with mock.patch.object(ui, "DOUBLE_PRESS", 0.3):
+            w = self.make()
+            w.reply.edit.setPlainText("half a sen")
+            page = self.open(w)
+            self.click(page.rows[2])                                  # the second press of a double click
+            self.assertEqual(w.said, [])
+            self.assertIs(w.pages.currentWidget(), page)
+            time.sleep(0.35)
+            self.click(page.rows[2])
+            self.click(w.reply.button)                                # again a second press, at another place
+            self.assertEqual(w.said, [PHRASES[2]])
+            time.sleep(0.35)
+            self.click(w.reply.button)
+            self.assertEqual(w.said, [PHRASES[2], "half a sen"])
+            page = self.open(w)
+            self.click(page.change)
+            time.sleep(0.35)
+            self.click(page.deletes[0])
+            self.click(page.deletes[0])
+            self.assertEqual(len(page.boxes), len(PHRASES) - 1)
+
+    def test_the_notice_on_the_page_is_about_replies(self) -> None:
+        w = self.make(caption_language="de", live_translate=True, reply_translate=True, reply_language="ko")
+        w.set_status("translation", "ready", "")
+        w.set_status("live", "waiting", "")
+        self.assertIn("graphics card is busy", w.translation_notice.text())
+        page = self.open(w)
+        w._change("phrases", [PHRASES[0], "Mine"])
+        self.assertIn("in Korean", page.where.text())
+        w.set_status("translation", "missing", "")
+        w._open_phrases()
+        self.assertIn("have a ready translation", page.where.text())
+        w._change("reply_language", "hu")
+        self.assertNotIn("have a ready translation", page.where.text())
+
+    def test_a_reply_behind_one_that_waits(self) -> None:
+        w = self.make()
+        w._send_reply("Hello")
+        w.show_reply_news(Reply(1, "Hello", waits=True))
+        self.assertEqual(w.view._lines[-1].tag, "Waiting")
+        w.show_reply_news(Reply(1, "Hello", "Hello"))
+        self.assertEqual(w.view._lines[-1].tag, "You")
+
     def test_the_buttons_over_the_captions_always_fit(self) -> None:
         names = ("Korean", "Haitian Creole", "Luxembourgish")
         for width in range(400, 1000, 50):
@@ -343,6 +411,20 @@ class ControllerTest(test_app.TranslatedCase):
                 self.assertEqual(self.sent[before:], [] if news else [["Hello"]])   # without it: the own words
                 if news:
                     self.controller._time_is_over(self.controller._replies[0])
+
+    def test_what_waits_behind_it_and_what_needs_no_translator(self) -> None:
+        self.change(reply_translate=False)
+        self.controller._translation_status = ("checking", "")
+        self.controller.say(1, "123 :D", "ko")                        # no words: at once
+        self.assertEqual(self.sent, [["123 :D"]])
+        self.assertFalse(self.news[-1].failed)
+        self.controller.say(2, "Hello", "ko")
+        self.controller.say(3, "Mine")
+        self.assertEqual((self.news[-1].id, self.news[-1].waits, self.news[-1].sent), (3, True, ""))
+        self.assertEqual(len(self.sent), 1)
+        self.controller._time_is_over(self.controller._replies[0])
+        self.assertEqual(self.sent[1:], [["Hello"], ["Mine"]])
+        self.assertEqual((self.news[-1].id, self.news[-1].waits, self.news[-1].sent), (3, False, "Mine"))
 
     def test_the_window_hears_the_state_again(self) -> None:
         self.change(reply_translate=False, caption_language="de", captions=False)

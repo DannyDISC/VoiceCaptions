@@ -65,6 +65,7 @@ class Reply:
     parts: int = 1          # how many chatbox messages
     unsent: int = 0         # how many of them did not leave, because VRChat was turned off
     meaning: str = ""       # `sent`, translated back. It comes last
+    waits: bool = False     # needs no translation, but the message before it is not sent yet
 
 
 @dataclass(frozen=True)

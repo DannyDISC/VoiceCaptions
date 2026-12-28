@@ -39,7 +39,7 @@ from .events import (
 )
 from .languages import (
     AI_VOICES, ARABIC_LETTERS, CAPTION_LANGUAGES, FINISHED_ONLY, GRAPHICS_ENGINES, WINDOWS_LANGUAGES, choose,
-    code_of, voices_for,
+    PHRASES, code_of, has_ready_phrases, voices_for,
 )
 from .settings import (
     CAPTION_CHOICES, MAX_PHRASES, PHRASE_LETTERS, REPLY_CHOICES, VR_LIMITS, Settings, tidy_phrases,
@@ -74,6 +74,7 @@ ACCENT = "#6CB4FF"
 ON_ACCENT = "#04111F"
 GOOD = "#4ADE80"
 YOU = "#7CE8C3"
+DOUBLE_PRESS = 0.5  # seconds: the longest time between the two presses of a double click, as in Windows
 WARN = "#FFC94D"
 WARN_BACK = "#33270B"
 BAD = "#FF8080"
@@ -471,7 +472,7 @@ class CaptionView(QAbstractScrollArea):
         line.text = rows(sent)
         line.live = not reply.sent and reply.delivered and not reply.failed  # the translator still works on it
         line.alert = not reply.delivered
-        line.tag = ("Translating" if line.live else "You" if reply.delivered else "Partly sent" if reply.unsent
+        line.tag = ("Waiting" if reply.waits else "Translating" if line.live else "You" if reply.delivered else "Partly sent" if reply.unsent
                     else "Not sent")
         line.notes = [(rows(text), "second") for text in reply.more]
         if reply.unsent:
@@ -1339,7 +1340,8 @@ class ReplyBar(QFrame):
         self._idle.timeout.connect(lambda: self._set_typing(False))
         self.edit.textChanged.connect(self._changed)
         self.edit.send.connect(self._send)
-        self.button.clicked.connect(self._send)
+        self.came = 0.0  # when the person came back from the page with the sentences
+        self.button.clicked.connect(lambda: self._send() if time.monotonic() - self.came >= DOUBLE_PRESS else None)
 
         self._box = QGridLayout(self)
         self._box.setContentsMargins(12, 10, 10, 10)
@@ -1838,7 +1840,8 @@ class PhrasesPage(Page):
         self.deletes: list[QPushButton] = []
         self.editing = False
         self._phrases: list[str] = []
-        self._to = ""
+        self._to, self._fixed = "", False
+        self._shown = 0.0  # when the buttons came
         self._part = QWidget()
         self.column.addWidget(self._part)
         self.add = _button("Add a phrase", "plus")
@@ -1846,22 +1849,26 @@ class PhrasesPage(Page):
         self.column.addWidget(self.add)
         self.finish()
 
-    def tell(self, names: list[str], notice: str) -> None:
-        """`names`: the languages that they go to, none for the words as they are. `notice`: why not now."""
-        self._to = (notice if names and notice else
-                    f"The words go out {'in ' + ' + '.join(names) if names else 'as they stand here'}.")
+    def tell(self, codes: list[str], notice: str) -> None:
+        """`codes`: the languages that they go to, none for the words as they are. `notice`: why not now."""
+        self._fixed = bool(codes and notice) and has_ready_phrases(codes)
+        self._to = (notice if codes and notice else
+                    f"The words go out {'in ' + ' + '.join(_names(codes)) if codes else 'as they stand here'}.")
         self._show_where()
 
     def _show_where(self) -> None:
         self.where.setText(
             "Write your sentences. Short ones are best." if self.editing else
-            f"One press sends the sentence to VRChat. {self._to}" if self._phrases else
+            f"One press sends the sentence to VRChat. {self._to}" + (
+                " The sentences from the start have a ready translation." if self._fixed and
+                not set(PHRASES).isdisjoint(self._phrases) else "") if self._phrases else
             "No phrases. Press \"Add a phrase\" to write your own.")
 
     def open(self, phrases: list[str]) -> None:
         self.editing, self._phrases = False, list(phrases)
         self._show()
         self.area.verticalScrollBar().setValue(0)
+        self._shown = time.monotonic()  # also when a hidden page is slow to come
 
     def finish_changes(self) -> None:
         """Keep what was written. Also when the person leaves the page or closes the program."""
@@ -1872,6 +1879,11 @@ class PhrasesPage(Page):
             self._phrases = new
             self.changed.emit(list(new))
         self._show()
+
+    def _press(self, act: Callable[[], object]) -> None:
+        """The second press of a double click must not hit the new button that is now at the same place."""
+        if time.monotonic() - self._shown >= DOUBLE_PRESS:
+            act()
 
     def _typed(self) -> list[str]:
         QGuiApplication.inputMethod().commit()  # a Korean or Japanese word that is still being put together
@@ -1901,7 +1913,7 @@ class PhrasesPage(Page):
                 edit.setCursorPosition(0)
                 edit.returnPressed.connect(self.finish_changes)
                 delete.setAccessibleName(f"Delete phrase {number + 1}")
-                delete.clicked.connect(lambda _=False, number=number: self._delete(number))
+                delete.clicked.connect(lambda _=False, number=number: self._press(lambda: self._delete(number)))
                 box.addWidget(edit, number, 0)
                 box.addWidget(delete, number, 1)
                 self.boxes.append(edit)
@@ -1909,13 +1921,14 @@ class PhrasesPage(Page):
         else:
             self.rows = [Row("send", phrase) for phrase in self._phrases]
             for row in self.rows:
-                row.clicked.connect(lambda _=False, phrase=row.title: self.send.emit(phrase))
+                row.clicked.connect(lambda _=False, phrase=row.title: self._press(lambda: self.send.emit(phrase)))
             box = QVBoxLayout(self._part)
             box.setContentsMargins(0, 0, 0, 0)
             box.addWidget(RowGrid(self.rows, 340))
         self.column.replaceWidget(old, self._part)
         old.hide()
         old.deleteLater()  # not at once: the press on one of its buttons is still going on
+        self._shown = time.monotonic()
         self._drag.watch(self._part)
         self._show_where()
         self.change.setText("Done" if self.editing else "Change")
@@ -2864,6 +2877,8 @@ class CaptionWindow(QWidget):
         self._mic = ("waiting", "")           # what the microphone said last
         self._replies = 0                 # how many were typed
         self._reply_in = ""               # code of the language for the next reply only
+        self._borrowed = False            # the translator was started for such a reply, so its news matters
+        self._translator_notice = ""
         self._openers: dict[QWidget, QWidget] = {}  # where Back leads to, for pages that open from several places
         self._update = _Update()
         self._offer = self._update        # the newest version that was found
@@ -3031,6 +3046,8 @@ class CaptionWindow(QWidget):
             above = page.translator.isVisible() and page.translator.mapTo(page.area, QPoint()).y() < 0
             stay = self._stay_at(page.switches["vrchat"]) if above else None  # its text can get longer or shorter
             self._translation = (state, message)
+            if state in ("off", "ready"):
+                self._borrowed = False
             self._show_translation()
             if seen and page.repair.isVisible():  # only for a person who reads there
                 QTimer.singleShot(0, self._show_translation_options)
@@ -3089,7 +3106,7 @@ class CaptionWindow(QWidget):
         single = names[0] if len(names) == 1 and not replies else ""
         name, inside = single or "The translator", single or "the translator"
         notice = ""
-        if not effects or state == "off":
+        if not effects and not self._borrowed or state == "off":
             state, message = "off", ""
         elif state == "ready":
             message = message or (f"{single} captions are ready." if single else "The translator is ready.")
@@ -3108,9 +3125,10 @@ class CaptionWindow(QWidget):
         if state == "ready" and self._live_busy and self.settings.live_translate and codes[0] != "en":
             busy = "The graphics card is busy. Words are in English until a line is finished."
         page = self.settings_page
+        self._translator_notice = notice
         self.translation_notice.setText(notice or busy)
         self.replies_page.set_translator(notice if replies else "")
-        self.phrases_page.tell(_names(self._reply_codes()), notice)
+        self.phrases_page.tell(self._reply_codes(), notice)
         page.translation.setText(message)
         page.translation.setVisible(bool(message))
         page.repair.setVisible(state in ("missing", "error"))
@@ -3321,6 +3339,7 @@ class CaptionWindow(QWidget):
     def _answer_in(self, code: str) -> None:
         """Only the next reply goes to this language. "" takes that back."""
         self._reply_in = code
+        self._borrowed = self._borrowed or bool(code) and self._translation[0] != "ready"
         if code and self._translation[0] == "off":
             self._translation = ("checking", "")
         self._show_reply_languages()
@@ -3335,7 +3354,7 @@ class CaptionWindow(QWidget):
     def _show_reply_languages(self) -> None:
         names = _names(self._reply_codes())
         self.reply.set_languages(names, bool(self._reply_in), self._reply_in in ARABIC_LETTERS)
-        self.phrases_page.tell(names, self.translation_notice.text())
+        self.phrases_page.tell(self._reply_codes(), self._translator_notice)
 
     def _open_phrases(self) -> None:
         self.phrases_page.open(self.settings.phrases)
@@ -3343,6 +3362,7 @@ class CaptionWindow(QWidget):
 
     def _send_phrase(self, text: str) -> None:
         self.pages.setCurrentWidget(self._main)  # the person sees what happens to it
+        self.reply.came = time.monotonic()
         self._send_reply(text)
 
     def _close_phrases(self) -> None:

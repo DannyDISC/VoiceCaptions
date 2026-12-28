@@ -305,6 +305,11 @@ def public_translation(source: str, result: str) -> str:
     return result
 
 
+def wordless(text: str) -> bool:
+    """Only emoji, numbers or a smile: the same in every language."""
+    return not any(map(str.isalpha, _FACE.sub("", text)))
+
+
 class Translator:
     """Gives None on failure, even while the server starts, restarts or stops."""
 
@@ -365,8 +370,8 @@ class Translator:
         if (not text.strip() or len(text) > 1200 or _MARKER.search(text) or language not in CAPTION_LANGUAGES
                 or name not in _LANES or self._stop.is_set()):
             return False
-        if kind not in ("caption", "live") and not any(map(str.isalpha, _FACE.sub("", text))):
-            self._complete(done, text)  # only emoji, numbers or a smile: the same in every language
+        if kind not in ("caption", "live") and wordless(text):
+            self._complete(done, text)
             return True
         dropped = None
         with self._wake:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import NamedTuple, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -75,6 +75,10 @@ _PHRASES_IN = {
     "zh": ("我是聋人，我在看字幕。", "请再慢慢说一遍。", "请一个一个说。", "请等一下，我在打字。", "谢谢！", "我马上回来。"),
     "zh-TR": ("我是聾人，我在看字幕。", "請再慢慢說一次。", "請一個一個說。", "請等一下，我在打字。", "謝謝！", "我馬上回來。"),
 }
+
+
+def has_ready_phrases(codes: Collection[str]) -> bool:
+    return all(code in _PHRASES_IN for code in codes)
 
 
 def ready_phrase(text: str, code: str) -> str:

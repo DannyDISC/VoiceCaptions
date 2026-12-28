@@ -33,7 +33,7 @@ from .mic import Microphone
 from .settings import Settings
 from .sounds import CATEGORIES, SoundDetector
 from .speech import LANGUAGES, MISSED, UNCLEAR, UNSURE, SpeechEngine, SpeechPipeline
-from .translation import Translator, public_translation, same_language, without_source
+from .translation import Translator, public_translation, same_language, without_source, wordless
 from .ui import CaptionWindow
 from .updater import Updater, UpdateStatus, mark_started
 from .vrchat import VRChatChatbox, compose, is_listening
@@ -1177,6 +1177,11 @@ class Controller:
         reply = _Typed(id, text, codes)
         if codes:
             self.bridge.reply.emit(Reply(id, text))  # first: another thread can have the next news at any moment
+        else:
+            with self._reply_lock:
+                behind = any(older.news is None for older in self._replies)
+            if behind:
+                self.bridge.reply.emit(Reply(id, text, waits=True))
         with self._reply_lock:
             self._replies.append(reply)
             if not codes:
@@ -1191,7 +1196,7 @@ class Controller:
             if reply.news is not None:
                 break  # it left already
             answer = partial(self._on_answer, reply, code)
-            if ready := ready_phrase(text, code):
+            if ready := text if wordless(text) else ready_phrase(text, code):
                 answer(ready)
                 continue
             if waits:
@@ -1458,6 +1463,7 @@ def main(root: Path) -> int:
     rest.timeout.connect(controller.rest)
     for signal in (window.paused, window.microphone, window.reply_in):
         signal.connect(lambda _on: rest.start())
+    window.repair_requested.connect(lambda: rest.start())
     # After a download that took longer than the time of `rest`
     bridge.status.connect(lambda part, state, _: rest.start() if (part, state) == ("translation", "ready")
                           and controller.lends() else None)
