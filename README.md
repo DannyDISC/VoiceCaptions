@@ -5,7 +5,7 @@ It works with VRChat, Discord, YouTube, games and other programs. Captions can h
 You can type or speak replies for VRChat, also in up to three other languages at once.
 The speech AI and the translator run on your own PC. Sound and captions stay there. Only your own replies go to VRChat, and captions when you turn that on.
 
-> **This is a dev version (1.8.0-dev), not a finished program.** Until now it ran on only two PCs: one with
+> **This is a dev version (1.9.0-dev), not a finished program.** Until now it ran on only two PCs: one with
 > AMD Radeon RX 7900 XT, AMD Ryzen 7 7800X3D and Windows 11, and the PC of a tester with **NVIDIA GeForce RTX 4090** and a modern
 > **Intel** processor. Others should work, but **nobody has tested them yet**.
 > If you try it, please [tell us how it went](#help-to-test).
@@ -193,6 +193,35 @@ search field, press **Download**, and then **Use this voice**.
 - The languages of the AI voices were checked by the speech AI. Few people have listened to them yet. Milo and Mia are not
   real people: an AI made them from a description. Please do not say that an AI voice is a real person.
 
+## Graphics engine: Vulkan, ROCm or CUDA
+
+The graphics engine is the part that lets the AI use your graphics card. **Vulkan** is included and works with every card.
+You do not have to change anything. In **Settings > Graphics engine** you can download another one for the translator and the
+AI voices, and choose it by hand:
+
+| Engine | For | Download | On the disk |
+|---|---|---|---|
+| **Vulkan** | every graphics card | nothing, it is included | |
+| **ROCm 10** | AMD Radeon RX 5000 or newer | 446 MB | 2.1 GB |
+| **CUDA 13.5** | NVIDIA GeForce GTX 16, RTX 20 or newer | 656 MB | 0.8 GB |
+
+What we measured on one PC with an AMD RX 7900 XT (smaller is better):
+
+| Work | Vulkan | ROCm |
+|---|---|---|
+| Fast AI voice, one sentence | 0.60 s | **0.37 s** |
+| Big AI voice, one sentence | 0.99 s | **0.46 s** |
+| Translator, one sentence | 0.08 s | 0.07 s |
+| Captions (Best AI), one sentence | **0.40 s** | 0.48 s |
+
+- **AMD:** ROCm is worth it when you use an AI voice. For captions and translation, Vulkan is just as good.
+- **NVIDIA:** we have no NVIDIA card here, so **CUDA is not tested**. Please tell us if it works and if it is faster.
+- **Captions always use Vulkan.** It was faster for them on our card.
+- You need only the normal driver of your graphics card. ROCm or the CUDA Toolkit on your PC is not needed and is not used.
+- ROCm needs about 0.5 GB more graphics memory for the fast AI voice, and about 1 GB less for the big one.
+- If the engine does not start or stops, the program goes back to Vulkan by itself, and says so in Settings.
+- **Delete these files** gives the space on the disk back.
+
 ## Captions in VR
 
 Voice Captions has its own caption panel for SteamVR. You do not need XSOverlay for it.
@@ -324,6 +353,8 @@ Google, Microsoft, Tencent, Zyphra, OpenBMB, NVIDIA, AMD or Intel. The code was 
 | Optional ZONOS3-Mini Q8_0 (fast AI voice) | Zyphra, converted by ggml-org | Apache 2.0 |
 | Optional VoxCPM2 Q8_0 (big AI voice, and it made our voice samples) | OpenBMB, converted by ggml-org | Apache 2.0 |
 | Optional llama.cpp b13368 (runs the translator and the AI voices) | ggml-org | MIT and third-party notices |
+| Optional AMD ROCm 10 files (come with llama.cpp for ROCm) | AMD | MIT and NCSA |
+| Optional NVIDIA CUDA 13.5 files (come with llama.cpp for CUDA) | NVIDIA | Licence of the NVIDIA CUDA Toolkit |
 | ONNX Runtime (runs the two small AIs; its usage reports to Microsoft are turned off) | Microsoft | MIT |
 | YAMNet (sound labels) | Google, converted by audiomagic | Apache 2.0 |
 | Silero VAD (hears when someone talks) | Silero | MIT |

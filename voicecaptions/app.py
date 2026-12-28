@@ -24,7 +24,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QMessageBox
 import onnxruntime  # after PySide6, which brings the Visual C++ files that it needs
 
-from . import __version__, ai_voice, found_voice, pc, translation_files
+from . import __version__, ai_voice, engines, found_voice, pc, translation_files
 from .audio import AudioCapture, list_microphones, list_sources
 from .events import AiVoiceState, Caption, FoundVoice, FoundVoices, Reply, SoundEvent, Spoken, VoiceState
 from .languages import CAPTION_LANGUAGES, WINDOWS_LANGUAGES
@@ -336,6 +336,7 @@ class Controller:
         self._run(self._start_vr)
         self._run(self._start_voice)
         self._run(self._look_ai_voices)
+        self._run(self._look_engines)
         self._run(self._start_sounds)
         self._run(self._start_speech)
         self._run(self._start_audio)
@@ -405,7 +406,7 @@ class Controller:
             self._jobs.submit(self._give_up)  # not from here, for the same reason
         now = self._needs()
         needed = now.translator
-        if needed != before.translator or (needed and new.safe_graphics != old.safe_graphics):
+        if needed != before.translator or (needed and (new.safe_graphics, new.graphics) != (old.safe_graphics, old.graphics)):
             self._restart_translator()
         elif needed and (new.caption_languages(), new.reply_languages()) != (
             old.caption_languages(), old.reply_languages()
@@ -425,7 +426,7 @@ class Controller:
             self._vr.set(new)
         if self._vr and changed_input:
             self._vr.forget()
-        if (new.voice and new.vrchat) != (old.voice and old.vrchat):
+        if (new.voice and new.vrchat) != (old.voice and old.vrchat) or new.graphics != old.graphics:
             self._run(self._start_voice)
         elif self._voice:
             self._voice.set(new)
@@ -591,6 +592,12 @@ class Controller:
                 self.bridge.ai_voice.emit(AiVoiceState(key, "ready" if ai_voice.installed(self.root, key) else "missing"))
         self._tell_found()
 
+    def _look_engines(self) -> None:
+        for key in engines.ENGINES:
+            if key not in self._voice_downloads:
+                self.bridge.ai_voice.emit(AiVoiceState(key, "ready" if engines.installed(self.root, key) else
+                                                       "missing" if engines.fits(key) else "unfit"))
+
     def _tell_found(self, state: str = "", message: str = "") -> None:
         state = state or ("looking" if self._voice_search else "ready" if self._found else "")
         if not self._closing:
@@ -618,7 +625,7 @@ class Controller:
 
     @staticmethod
     def _voice_files(key: str):
-        return found_voice if key.startswith("hf:") else ai_voice
+        return found_voice if key.startswith("hf:") else engines if key in engines.ENGINES else ai_voice
 
     def ai_voice_files(self, key: str, action: str) -> None:
         """The person pressed a button of this AI voice: "download", "stop" or "remove"."""
@@ -643,10 +650,34 @@ class Controller:
             del self._voice_downloads[key]
         if not self._closing and self._voice_files(key).installed(self.root, key):
             self.bridge.ai_voice.emit(AiVoiceState(key, "ready"))
+            if key in engines.ENGINES:
+                self._new_engine(key)
+                return
             self._tell_found()
             self.look_voice()
 
+    def _new_engine(self, key: str) -> None:
+        """The files of this engine came or went. Only a part that is set to it must start again."""
+        if self.settings.graphics == key and not self._closing:
+            self._run(self._start_voice)
+            if self._needs().translator:
+                self._restart_translator()
+
+    def _remove_engine(self, key: str) -> None:
+        if self.settings.graphics == key:   # Windows locks the files of a program that runs
+            self._stop_part("_voice")
+            self._stop_part("_translator")
+        try:
+            engines.remove(self.root, key)
+        except OSError as error:
+            log.warning("could not delete the files of %s: %s", key, type(error).__name__)
+        self._look_engines()
+        self._new_engine(key)
+
     def _remove_ai_voice(self, key: str) -> None:
+        if key in engines.ENGINES:
+            self._remove_engine(key)
+            return
         in_use = not key.startswith("hf:") or self._voice is not None and self._voice.uses(key)
         if in_use:
             self._stop_part("_voice")   # Windows locks the files of a program that runs
@@ -808,7 +839,7 @@ class Controller:
             status("off", "")
             return
         try:
-            self._translator = Translator(self.root, status, settings.safe_graphics or self._safe)
+            self._translator = Translator(self.root, status, settings.safe_graphics or self._safe, settings.graphics)
             self._translator.took = partial(self._took, "translation")
             self._translator.start(download)
         except Exception:

@@ -105,6 +105,18 @@ The app ZIP does not contain the optional translation engine or model.
 | llama.cpp and ggml | [b13368 Windows x64 Vulkan](https://github.com/ggml-org/llama.cpp/releases/tag/b13368), selected files unchanged | MIT for the project | `licenses/llama.cpp.txt` |
 | LLVM OpenMP (`libomp.dll`) | Included with that build, unchanged | Apache-2.0 WITH LLVM-exception and included notices | `licenses/LLVM-OpenMP.txt` |
 
+## Optional graphics engines
+
+These files are downloaded from the llama.cpp releases on GitHub only after the user presses **Download** for this engine in
+**Settings > Graphics engine**. The app ZIP does not contain them, and this project does not pass them on.
+
+| Part | Version and source | Licence |
+|---|---|---|
+| llama.cpp and ggml for ROCm (`ggml-hip.dll`) | [b13368 Windows x64 ROCm 10.0](https://github.com/ggml-org/llama.cpp/releases/tag/b13368), unchanged | MIT |
+| AMD HIP runtime (`amdhip64_7.dll`), AMD code object manager (`amd_comgr.dll`), `rocm_kpack.dll` | Included with that build, unchanged | HIP: MIT. Code object manager: University of Illinois/NCSA. AMD's [licence page](https://rocm.docs.amd.com/en/docs-10.0.0/about/license.html) does not name `rocm_kpack.dll` |
+| llama.cpp and ggml for CUDA (`ggml-cuda.dll`) | [b13368 Windows x64 CUDA 13.5](https://github.com/ggml-org/llama.cpp/releases/tag/b13368), unchanged | MIT |
+| NVIDIA CUDA runtime and cuBLAS (`cudart64_13.dll`, `cublas64_13.dll`, `cublasLt64_13.dll`) | Second file of the same release, unchanged | [NVIDIA CUDA Toolkit licence](https://docs.nvidia.com/cuda/eula/index.html). Only for PCs with an NVIDIA graphics card |
+
 ## Optional AI voices
 
 These files are downloaded from Hugging Face only after the user presses **Download** for this voice. The app ZIP does not

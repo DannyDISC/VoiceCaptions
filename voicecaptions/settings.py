@@ -34,6 +34,7 @@ class Settings:
     live: bool = True              # show words while the person is still talking
     live_translate: bool = False   # translate these words too. Off at first: it is more work for the graphics card
     safe_graphics: bool = False    # for graphics drivers that give wrong text or crash
+    graphics: str = "vulkan"       # or "rocm" or "cuda", for the translator and the AI voices, see engines.py
 
     # Sound labels
     sounds: bool = True
@@ -145,6 +146,8 @@ class Settings:
                 setattr(settings, name, getattr(cls, name))  # the default
         if settings.model not in ("best", "fast"):
             settings.model = "best"
+        if settings.graphics not in ("vulkan", "rocm", "cuda"):
+            settings.graphics = "vulkan"
         if settings.voice_language not in CAPTION_LANGUAGES:
             settings.voice_language = "en"
         if settings.vr_place not in VR_PLACES:

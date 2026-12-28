@@ -20,7 +20,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import NamedTuple
 
-from . import pc, translation_files as files
+from . import engines, pc, translation_files as files
 from .languages import CAPTION_LANGUAGES
 from .speech import _TiedProcesses
 
@@ -308,8 +308,12 @@ def public_translation(source: str, result: str) -> str:
 class Translator:
     """Gives None on failure, even while the server starts, restarts or stops."""
 
-    def __init__(self, root: Path, status: Callable[[str, str], None], safe: bool = False) -> None:
+    def __init__(self, root: Path, status: Callable[[str, str], None], safe: bool = False,
+                 engine: str = engines.VULKAN) -> None:
         self.root = root
+        self._engine = engine
+        self._failed = ""  # the engine that did not work, so Vulkan does it
+        self._worked = False  # since the last start of the server
         self._status = status
         self._safe = safe
         self._stop = threading.Event()
@@ -408,8 +412,10 @@ class Translator:
                 download = False
                 if self._stop.is_set():
                     return
+                self._engine = engines.usable(self.root, self._engine)
                 self._tell("waiting", "Starting the translator.")
                 started = time.monotonic()
+                self._worked = False
                 try:
                     self._serve()
                 finally:
@@ -427,6 +433,10 @@ class Translator:
             if self._stop.is_set():
                 return
             failures += 1
+            if self._engine != engines.VULKAN and (failures >= 2 or not self._worked):
+                log.warning("%s did not work for the translator, so it uses Vulkan", engines.name(self._engine))
+                self._failed, self._engine, failures = self._engine, engines.VULKAN, 0
+                continue
             if failures >= 3:
                 self._tell("error", "The translator could not start. "
                            "Try closing a game to free graphics memory, then try again.")
@@ -444,14 +454,20 @@ class Translator:
 
     @staticmethod
     def _device(exe: Path, env: dict[str, str]) -> str:
-        """Prefer a discrete Vulkan card on a PC with several graphics chips."""
-        listing = subprocess.run([str(exe), "--list-devices"], cwd=exe.parent, env=env,
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                 creationflags=subprocess.CREATE_NO_WINDOW, timeout=12)
+        """Prefer a discrete card on a PC with several graphics chips."""
+        other = exe.parent.name in engines.ENGINES
+        try:
+            listing = subprocess.run([str(exe), "--list-devices"], cwd=exe.parent, env=env,
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     creationflags=subprocess.CREATE_NO_WINDOW, timeout=60 if other else 12)
+        except subprocess.TimeoutExpired:
+            raise OSError("the list of graphics cards did not come") from None
         memory = {c.name: c.memory for c in pc.cards()}
-        devices = re.findall(r"(Vulkan[0-9]+): (.+?) \(([0-9]+) MiB, ([0-9]+) MiB free\)",
+        devices = re.findall(r"((?:Vulkan|ROCm|CUDA)[0-9]+): (.+?) \(([0-9]+) MiB, ([0-9]+) MiB free\)",
                              listing.stdout.decode("utf-8", "replace"))
         if not devices:
+            if other:
+                raise OSError("no graphics card for this engine")
             return "Vulkan0"
 
         def rank(device):
@@ -460,7 +476,7 @@ class Translator:
         return max(devices, key=rank)[0]
 
     def _serve(self) -> None:
-        exe = files.runtime_dir(self.root) / "llama-server.exe"
+        exe = engines.folder(self.root, self._engine) / "llama-server.exe"
         model = files.model_path(self.root)
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
@@ -506,7 +522,10 @@ class Translator:
             self._translate("Welcome back!", "fr", timeout=45)
             with self._wake:
                 self._ready = not self._stop.is_set()
-            self._tell("ready", "The translator is ready.")
+            self._worked = True
+            self._tell("ready", "The translator is ready." + (
+                f" It uses {engines.name(self._engine)}." if self._engine != engines.VULKAN else
+                f" It uses Vulkan, because {engines.name(self._failed)} did not work." if self._failed else ""))
             self._work(process)
         finally:
             job.close()

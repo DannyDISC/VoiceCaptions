@@ -230,6 +230,15 @@ def unpack_runtime(root: Path, repair: list[str], stop: threading.Event) -> None
             _restore(folder / name, z.read(name), _SERVER[name], stop)
 
 
+def get_runtime(root: Path, status: _Status, stop: threading.Event) -> None:
+    """Get and repair llama-server without the translator. Hold _lock."""
+    repair, needed = runtime_missing(root, stop)
+    for path, item in needed.items():
+        _download(path, item, status, stop)
+    if repair:
+        unpack_runtime(root, repair, stop)
+
+
 def _prepare(root: Path, status: _Status, stop: threading.Event, download: bool) -> bool:
     _check(stop)
     status("checking", "Checking the translator.")

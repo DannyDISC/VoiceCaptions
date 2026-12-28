@@ -64,6 +64,28 @@ AI_VOICES = {
         "3.6 GB · VoxCPM2 by OpenBMB, from Hugging Face · Apache 2.0",
         tuple("""en ar zh da nl fi fr de el he hi id it ja ko ms nb pl pt ru es sw sv tl th tr vi""".split())),
 }
+
+
+class EngineInfo(NamedTuple):
+    name: str
+    maker: str
+    about: str
+    download: str           # shown before the button is pressed
+
+
+# For the translator and the AI voices, see engines.py. Without a choice, "vulkan" does the work.
+GRAPHICS_ENGINES = {
+    "rocm": EngineInfo(
+        "ROCm", "AMD", "For AMD Radeon RX 5000 or newer. On our RX 7900 XT, the AI voices needed about half the time. "
+        "The translator was as fast as with Vulkan.",
+        "446 MB to download, 2.1 GB on the disk · llama.cpp with AMD ROCm 10, from GitHub · MIT and NCSA"),
+    "cuda": EngineInfo(
+        "CUDA", "NVIDIA", "For NVIDIA GeForce GTX 16, RTX 20 or newer, with a new driver. We could not test it yet. "
+        "Please tell us how it works.",
+        "656 MB to download, 0.8 GB on the disk · llama.cpp with NVIDIA CUDA 13.5, from GitHub · MIT, and the "
+        "licence of NVIDIA CUDA"),
+}
+
 _TAGS = {"zh": ("zh-CN", "zh-SG"), "zh-TR": ("zh-TW", "zh-CN"), "yue": ("zh-HK",)}   # the others are the same
 
 

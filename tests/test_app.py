@@ -250,7 +250,7 @@ class ControllerTest(unittest.TestCase):
             self.change(reply_translate=True)   # no language yet
             worker.assert_not_called()
             self.change(reply_language="ru")
-            worker.assert_called_once_with(ROOT, mock.ANY, False)
+            worker.assert_called_once_with(ROOT, mock.ANY, False, "vulkan")
             made.start.assert_called_once_with(False)
             tell = worker.call_args.args[1]
             tell("ready", "The translator is ready.")
@@ -268,7 +268,7 @@ class ControllerTest(unittest.TestCase):
 
             self.change(safe_graphics=True)
             made.stop.assert_called_once()
-            self.assertEqual(worker.call_args.args, (ROOT, mock.ANY, True))
+            self.assertEqual(worker.call_args.args, (ROOT, mock.ANY, True, "vulkan"))
             tell("error", "old news")
             self.assertNotIn("old news", str(status.call_args_list))
             self.controller.repair_translation()

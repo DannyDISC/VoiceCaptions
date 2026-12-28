@@ -38,7 +38,8 @@ from .events import (
     AiVoiceState, Caption, FoundVoice, FoundVoices, Reply, SoundEvent, Source, Spoken, Voice, VoiceState,
 )
 from .languages import (
-    AI_VOICES, ARABIC_LETTERS, CAPTION_LANGUAGES, FINISHED_ONLY, WINDOWS_LANGUAGES, choose, voices_for,
+    AI_VOICES, ARABIC_LETTERS, CAPTION_LANGUAGES, FINISHED_ONLY, GRAPHICS_ENGINES, WINDOWS_LANGUAGES, choose,
+    voices_for,
 )
 from .settings import CAPTION_CHOICES, REPLY_CHOICES, VR_LIMITS, Settings
 
@@ -2013,13 +2014,14 @@ def _voice_name(voice: Voice) -> str:
 
 
 class AiVoiceBox(QWidget):
-    """One optional AI voice: what it is, what the download is, and one button."""
+    """One optional AI voice or graphics engine: what it is, what the download is, and one button."""
 
     pressed = Signal(str, str)      # key, "download", "stop" or "remove"
 
     def __init__(self, key: str) -> None:
         super().__init__()
-        self._key, self._info, self._action = key, AI_VOICES[key], "download"
+        self._key, self._info, self._action = key, AI_VOICES.get(key) or GRAPHICS_ENGINES[key], "download"
+        self._choose = "Voice" if key in AI_VOICES else self._info.name
         box = QVBoxLayout(self)
         box.setContentsMargins(16, 8, 16, 8)
         box.setSpacing(4)
@@ -2037,7 +2039,8 @@ class AiVoiceBox(QWidget):
         self._action, text = {"downloading": ("stop", "Stop the download"), "ready": ("remove", "Delete these files")}.get(
             state.state, ("download", "Download"))
         self.button.setText(text)
-        message = state.message or ("It is on this PC. Press Voice above to choose it." if state.state == "ready" else "")
+        message = state.message or (
+            f"It is on this PC. Press {self._choose} above to choose it." if state.state == "ready" else "")
         self.state.setText(message)
         self.state.setVisible(bool(message))
 
@@ -2258,6 +2261,22 @@ class SettingsPage(Page):
         self.engine.hide()
         box.addWidget(self.engine)
 
+        box = self.card("Graphics engine", "The translator and the AI voices can use another engine, when it is better for "
+                                           "your graphics card. Captions always use Vulkan: it was faster for them on our "
+                                           "AMD card. If an engine does not work, Vulkan does the work.")
+        self.engines = {"vulkan": Row("choice", "Vulkan"),
+                        **{key: Row("choice", f"{engine.name} for {engine.maker}") for key, engine in GRAPHICS_ENGINES.items()}}
+        self.engines["vulkan"].set_note("Works with every graphics card. Nothing to download. The best start for everyone.")
+        for key, row in self.engines.items():
+            row.clicked.connect(lambda _=False, key=key: self._pick_engine(key))
+            box.addWidget(row)
+        self.engine_files = {key: AiVoiceBox(key) for key in GRAPHICS_ENGINES}
+        self._engine_states = dict.fromkeys(GRAPHICS_ENGINES, "")
+        for part in self.engine_files.values():
+            part.pressed.connect(self._engine_pressed)
+            part.hide()
+            box.addWidget(part)
+
         box = self.card("Caption window")
         self.text_size = TextSize(settings.font_size)
         self.text_size.changed.connect(lambda size: self.changed.emit("font_size", size))
@@ -2432,7 +2451,9 @@ class SettingsPage(Page):
 
     def _copy_pc(self) -> None:
         delay = f"Usual delay: {statistics.median(self.delays):.1f} seconds" if self.delays else ""
-        text = "\n".join(filter(None, (self.pc.text(), self.engine.text(), delay, self.times)))
+        chosen = self._settings.graphics
+        engine = f"Translator and AI voices: {GRAPHICS_ENGINES[chosen].name}" if chosen in GRAPHICS_ENGINES else ""
+        text = "\n".join(filter(None, (self.pc.text(), self.engine.text(), engine, delay, self.times)))
         QGuiApplication.clipboard().setText(text)
         self.copy_pc.setText("Copied")
         self._copied.start()
@@ -2449,6 +2470,34 @@ class SettingsPage(Page):
             row.setChecked(name == model)
         if model != self._settings.model:
             self.changed.emit("model", model)
+
+    def _pick_engine(self, key: str) -> None:
+        if key != self._settings.graphics:
+            self.changed.emit("graphics", key)
+        self._show_engines()
+
+    def _engine_pressed(self, key: str, action: str) -> None:
+        if action == "remove":
+            self._pick_engine("vulkan") if self._settings.graphics == key else None
+        self.ai_voice.emit(key, action)
+
+    def show_engine(self, state: AiVoiceState) -> None:
+        """What is on this PC of ROCm or CUDA. "unfit": there is no card for it."""
+        self._engine_states[state.key] = state.state
+        self.engine_files[state.key].show_state(state)
+        self._show_engines()
+
+    def _show_engines(self) -> None:
+        chosen = self._settings.graphics
+        for key, row in self.engines.items():
+            row.setChecked(key == chosen)
+        for key, engine in GRAPHICS_ENGINES.items():
+            state, row = self._engine_states[key], self.engines[key]
+            row.setEnabled(state == "ready" or key == chosen)
+            row.set_note({"": "", "ready": "Ready to use.",
+                          "unfit": f"This PC has no {engine.maker} graphics card."}.get(state, "First download it below.")
+                         if state == "ready" or key != chosen else "Its files are not on this PC, so Vulkan does the work.")
+            self.engine_files[key].setVisible(state not in ("", "unfit"))
 
     def _categories_changed(self) -> None:
         self.changed.emit("sounds_off", [key for key, row in self.categories.items() if not row.isChecked()])
@@ -2507,6 +2556,7 @@ class SettingsPage(Page):
         self.switches["vrchat_captions"].set_note(" ".join(warning))
         for row in self.categories.values():
             row.setEnabled(s.sounds and s.captions)
+        self._show_engines()
         self._show_vr()
         self._show_voice()
 
@@ -3021,6 +3071,9 @@ class CaptionWindow(QWidget):
             self.settings_page.show_voice_answer(news.text)
 
     def show_ai_voice(self, state: AiVoiceState) -> None:
+        if state.key in GRAPHICS_ENGINES:
+            self.settings_page.show_engine(state)
+            return
         (self.settings_page.ai_voices.get(state.key) or self.find_voices_page).show_state(state)
 
     def show_found_voices(self, news: FoundVoices) -> None:

@@ -260,6 +260,7 @@ class ProgramTest(unittest.TestCase):
             self.assertEqual(args[args.index("--host") + 1], "127.0.0.1")
             self.assertLessEqual({"--offline", "--log-disable", "--no-ui"}, set(args))
             self.assertEqual(args[args.index("--device") + 1], "Vulkan1" if card else "none")
+            self.assertEqual(args[args.index("--threads") + 1], "1" if card else "4")
             self.assertNotIn("LLAMA_ARG_HOST", env)
             self.assertEqual(len(env["LLAMA_API_KEY"]), 64)
             self.assertNotIn(env["LLAMA_API_KEY"], args)
@@ -278,7 +279,7 @@ class TypedAiVoiceTest(test_voice.SpeakingTest):
         class Ai:
             ready = "The AI voice is ready."
 
-            def __init__(self, root, key, safe):
+            def __init__(self, root, key, safe, engine="vulkan"):
                 self.key, self.runs, self.on_card = key, False, True
 
             def start(self):
@@ -365,7 +366,7 @@ class ControllerTest(test_voice.ControllerTest):
         with mock.patch.object(ai_voice, "installed", return_value=False):
             self.controller.start()
             self.settle()
-        self.assertEqual(self.news(), [AiVoiceState("zonos"), AiVoiceState("vox")])
+        self.assertEqual(self.news()[:2], [AiVoiceState("zonos"), AiVoiceState("vox")])     # then the graphics engines
         here, asked = set(), []
 
         def download(root, key, status, stop):

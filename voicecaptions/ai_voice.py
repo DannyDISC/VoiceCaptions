@@ -27,7 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import pc
+from . import engines, pc
 from . import translation_files as files
 from .events import Voice
 from .languages import AI_VOICES
@@ -46,6 +46,7 @@ _HEARD_AS = {"nb": "no", "kk-Cyrl": "kk", "mn-Cyrl": "mn"}     # the code of the
 _ROOM = 1.5 * pc.GB         # graphics memory that must stay free for the game
 _FULL = 0.5 * pc.GB         # with less than this, the voice moves to the processor
 _LONGEST = 25.0             # seconds of speech
+_MEMORY = {("rocm", "zonos"): 4.0 * pc.GB, ("rocm", "vox"): 7.0 * pc.GB}    # measured. Else a little more than with Vulkan
 _SLOWER = 0.8
 
 
@@ -109,11 +110,7 @@ def download(root: Path, key: str, status: Callable[[str, str], None], stop: thr
     def work() -> None:
         status("downloading", "Checking the files.")
         with files._lock:       # the translator must not use half a program
-            repair, needed = files.runtime_missing(root, stop)
-            for path, item in needed.items():
-                files._download(path, item, status, stop)
-            if repair:
-                files.unpack_runtime(root, repair, stop)
+            files.get_runtime(root, status, stop)
         for path, item in _paths(root, key).items():
             if not files._available(path, item, stop):
                 files._download(path, item, status, stop)
@@ -209,8 +206,10 @@ class AiVoice:
 
     _LOAD_SECONDS = 90.0
 
-    def __init__(self, root: Path, key: str, safe: bool = False) -> None:
+    def __init__(self, root: Path, key: str, safe: bool = False, engine: str = engines.VULKAN) -> None:
         self.root, self.key, self._model = root, key, MODELS[key]
+        self._engine = engines.usable(root, engine)
+        self._failed = ""               # the engine that did not work, so Vulkan does it
         self._safe = safe
         self._card = True               # False after a problem with the graphics card
         self.on_card = False
@@ -225,8 +224,11 @@ class AiVoice:
 
     @property
     def ready(self) -> str:
-        return ("The AI voice is ready. It uses the graphics card." if self.on_card else
-                "The AI voice is ready. It uses the processor, so each sentence takes some seconds.")
+        if not self.on_card:
+            return "The AI voice is ready. It uses the processor, so each sentence takes some seconds."
+        return "The AI voice is ready. It uses the graphics card" + (
+            f" with {engines.name(self._engine)}." if self._engine != engines.VULKAN else
+            f" with Vulkan, because {engines.name(self._failed)} did not work." if self._failed else ".")
 
     @property
     def runs(self) -> bool:
@@ -251,7 +253,9 @@ class AiVoice:
             self._card = False
         self.stop()
         free = self._free()
-        card = self._card and pc.has_vulkan() and free is not None and free >= self._model.memory + _ROOM
+        vulkan = self._engine == engines.VULKAN
+        memory = self._model.memory if vulkan else _MEMORY.get((self._engine, self.key), self._model.memory + 0.5 * pc.GB)
+        card = self._card and (not vulkan or pc.has_vulkan()) and free is not None and free >= memory + _ROOM
         if not card and not self._model.processor:
             raise Unusable("not enough free graphics memory")
         begin = time.monotonic()
@@ -259,6 +263,9 @@ class AiVoice:
             self._start(card)
         except (OSError, ValueError, http.client.HTTPException) as error:
             self.stop()
+            if card and not vulkan and not self._closed:
+                self._back_to_vulkan()
+                return self.start()
             if not card or not self._model.processor or self._closed:
                 raise Unusable("it did not start") from error
             log.warning("the AI voice did not start on the graphics card, so it uses the processor")
@@ -267,8 +274,12 @@ class AiVoice:
         log.info("the AI voice %s is ready after %.1f s, on the %s", self.key, time.monotonic() - begin,
                  "graphics card" if self.on_card else "processor")
 
+    def _back_to_vulkan(self) -> None:
+        log.warning("%s did not work for the AI voice, so it uses Vulkan", engines.name(self._engine))
+        self._failed, self._engine = self._engine, engines.VULKAN
+
     def _start(self, card: bool) -> None:
-        exe = files.runtime_dir(self.root) / "llama-server.exe"
+        exe = engines.folder(self.root, self._engine if card else engines.VULKAN) / "llama-server.exe"
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             self._port = probe.getsockname()[1]
@@ -286,7 +297,8 @@ class AiVoice:
         # The words must not get into a log, a browser page or a file.
         args = [str(exe), "-m", self._model.model, "-mm", self._model.decoder, "--host", "127.0.0.1",
                 "--port", str(self._port), "--offline", "--log-disable", "--no-ui", "--no-agent", "--no-slots",
-                "--no-cache-prompt", "--cache-ram", "0", "--parallel", "1", "--ctx-size", "2048", "--threads", "4", *where]
+                "--no-cache-prompt", "--cache-ram", "0", "--parallel", "1", "--ctx-size", "2048",
+                "--threads", "1" if card else "4", *where]     # on the card, more threads only keep the processor busy
         self._job = _TiedProcesses()
         self._process = subprocess.Popen(
             args, cwd=self.root / "models", env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -376,9 +388,13 @@ class AiVoice:
             except (OSError, ValueError, http.client.HTTPException) as error:
                 if self._closed:
                     raise Unusable("closed") from error
-                if self.on_card and not self.runs and self._model.processor:
-                    log.warning("the AI voice ended on the graphics card, so it uses the processor")
-                    self._card = False
+                other = self._engine != engines.VULKAN
+                if self.on_card and not self.runs and (other or self._model.processor):
+                    if other:
+                        self._back_to_vulkan()
+                    else:
+                        log.warning("the AI voice ended on the graphics card, so it uses the processor")
+                        self._card = False
                     self.start()
                     continue
                 self.stop()

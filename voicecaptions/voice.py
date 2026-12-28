@@ -375,6 +375,7 @@ class TypedVoice:
     def __init__(self, settings: Settings, on_state: Callable[[VoiceState], None],
                  on_news: Callable[[Spoken], None], root: Path | None = None,
                  check: ai_voice.Check = lambda sound, rate, code: None, safe: bool = False) -> None:
+        self._engine = settings.graphics
         self._on_state, self._on_news = on_state, on_news
         self._root, self._check, self._safe = root, check, safe     # for the AI voices; no root: only those of Windows
         self._ai: ai_voice.AiVoice | found_voice.Speaker | None = None
@@ -533,7 +534,8 @@ class TypedVoice:
         if self._ai is None or self._ai.key != key:
             if self._ai:
                 self._ai.stop()
-            self._ai = (found_voice.Speaker if found else ai_voice.AiVoice)(self._root, key, self._safe)
+            self._ai = (found_voice.Speaker(self._root, key, self._safe) if found
+                        else ai_voice.AiVoice(self._root, key, self._safe, self._engine))
         if not self._running:       # `stop` can have come before this one existed
             self._ai.close()
         if not self._ai.runs:
