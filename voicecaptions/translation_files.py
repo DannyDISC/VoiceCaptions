@@ -231,12 +231,17 @@ def unpack_runtime(root: Path, repair: list[str], stop: threading.Event) -> None
 
 
 def get_runtime(root: Path, status: _Status, stop: threading.Event) -> None:
-    """Get and repair llama-server without the translator. Hold _lock."""
-    repair, needed = runtime_missing(root, stop)
-    for path, item in needed.items():
-        _download(path, item, status, stop)
-    if repair:
-        unpack_runtime(root, repair, stop)
+    """Get and repair llama-server without the translator, which must not use half a program."""
+    while not _lock.acquire(timeout=0.3):   # the translator can hold it for its whole download
+        _check(stop)
+    try:
+        repair, needed = runtime_missing(root, stop)
+        for path, item in needed.items():
+            _download(path, item, status, stop)
+        if repair:
+            unpack_runtime(root, repair, stop)
+    finally:
+        _lock.release()
 
 
 def _prepare(root: Path, status: _Status, stop: threading.Event, download: bool) -> bool:

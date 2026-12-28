@@ -667,11 +667,15 @@ class Controller:
         if self.settings.graphics == key:   # Windows locks the files of a program that runs
             self._stop_part("_voice")
             self._stop_part("_translator")
+        problem = ""
         try:
             engines.remove(self.root, key)
         except OSError as error:
             log.warning("could not delete the files of %s: %s", key, type(error).__name__)
+            problem = "Not all files could be deleted. Please try again in a minute."
         self._look_engines()
+        if problem:
+            self.bridge.ai_voice.emit(AiVoiceState(key, "ready" if engines.installed(self.root, key) else "error", problem))
         self._new_engine(key)
 
     def _remove_ai_voice(self, key: str) -> None:
@@ -816,6 +820,7 @@ class Controller:
             self._restart_translator(download=True)
 
     def _restart_translator(self, download: bool = False) -> None:
+        download = download or self._translation_status[0] == "downloading"  # another choice must not end that
         self._translation_id += 1  # no more news from the old one
         self._translation_status = ("checking", "")
         self._run(lambda: self._start_translator(download))

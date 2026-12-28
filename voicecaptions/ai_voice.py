@@ -109,8 +109,7 @@ def download(root: Path, key: str, status: Callable[[str, str], None], stop: thr
     """Get the files of one voice AI. The window named them, their size and their source before the click."""
     def work() -> None:
         status("downloading", "Checking the files.")
-        with files._lock:       # the translator must not use half a program
-            files.get_runtime(root, status, stop)
+        files.get_runtime(root, status, stop)
         for path, item in _paths(root, key).items():
             if not files._available(path, item, stop):
                 files._download(path, item, status, stop)
@@ -208,8 +207,9 @@ class AiVoice:
 
     def __init__(self, root: Path, key: str, safe: bool = False, engine: str = engines.VULKAN) -> None:
         self.root, self.key, self._model = root, key, MODELS[key]
-        self._engine = engines.usable(root, engine)
-        self._failed = ""               # the engine that did not work, so Vulkan does it
+        self._chosen = self._engine = engines.usable(root, engine)
+        self._why = ""                  # why Vulkan does the work of the chosen engine
+        self._bad = 0                   # how often in a row the chosen engine gave no answer
         self._safe = safe
         self._card = True               # False after a problem with the graphics card
         self.on_card = False
@@ -228,16 +228,15 @@ class AiVoice:
             return "The AI voice is ready. It uses the processor, so each sentence takes some seconds."
         return "The AI voice is ready. It uses the graphics card" + (
             f" with {engines.name(self._engine)}." if self._engine != engines.VULKAN else
-            f" with Vulkan, because {engines.name(self._failed)} did not work." if self._failed else ".")
+            f" with Vulkan, because {self._why}." if self._why else ".")
 
     @property
     def runs(self) -> bool:
         return self._process is not None and self._process.poll() is None
 
-    @staticmethod
-    def _free() -> float | None:
-        """Free memory of the biggest graphics card, None when Windows does not say."""
-        cards = pc.cards()
+    def _free(self) -> float | None:
+        """Free memory of the biggest graphics card that the engine can use, None when Windows does not say."""
+        cards = engines.cards(self._chosen)
         used = pc.memory_in_use()
         return cards[0].memory - used if cards and cards[0].memory and used else None
 
@@ -252,10 +251,12 @@ class AiVoice:
             log.info("graphics memory is full: the AI voice moves to the processor")
             self._card = False
         self.stop()
-        free = self._free()
-        vulkan = self._engine == engines.VULKAN
-        memory = self._model.memory if vulkan else _MEMORY.get((self._engine, self.key), self._model.memory + 0.5 * pc.GB)
-        card = self._card and (not vulkan or pc.has_vulkan()) and free is not None and free >= memory + _ROOM
+        self._engine = self._chosen
+        card = self._card and self._room()
+        if self._card and not card and self._chosen != engines.VULKAN:
+            self._engine = engines.VULKAN       # only this time
+            if card := self._room():
+                self._why = f"{engines.name(self._chosen)} needs more free graphics memory"
         if not card and not self._model.processor:
             raise Unusable("not enough free graphics memory")
         begin = time.monotonic()
@@ -263,7 +264,7 @@ class AiVoice:
             self._start(card)
         except (OSError, ValueError, http.client.HTTPException) as error:
             self.stop()
-            if card and not vulkan and not self._closed:
+            if card and self._engine != engines.VULKAN and not self._closed:
                 self._back_to_vulkan()
                 return self.start()
             if not card or not self._model.processor or self._closed:
@@ -274,9 +275,19 @@ class AiVoice:
         log.info("the AI voice %s is ready after %.1f s, on the %s", self.key, time.monotonic() - begin,
                  "graphics card" if self.on_card else "processor")
 
+    def _room(self) -> bool:
+        """Whether the graphics card has enough free memory for this engine."""
+        free, memory = self._free(), self._model.memory
+        if self._engine != engines.VULKAN:
+            memory = _MEMORY.get((self._engine, self.key), memory + 0.5 * pc.GB)
+        elif not pc.has_vulkan():
+            return False
+        return free is not None and free >= memory + _ROOM
+
     def _back_to_vulkan(self) -> None:
-        log.warning("%s did not work for the AI voice, so it uses Vulkan", engines.name(self._engine))
-        self._failed, self._engine = self._engine, engines.VULKAN
+        self._why = f"{engines.name(self._chosen)} did not work"
+        log.warning("%s for the AI voice, so it uses Vulkan", self._why)
+        self._chosen = self._engine = engines.VULKAN
 
     def _start(self, card: bool) -> None:
         exe = engines.folder(self.root, self._engine if card else engines.VULKAN) / "llama-server.exe"
@@ -389,16 +400,20 @@ class AiVoice:
                 if self._closed:
                     raise Unusable("closed") from error
                 other = self._engine != engines.VULKAN
-                if self.on_card and not self.runs and (other or self._model.processor):
+                self._bad += other
+                ended = not self.runs or other and self._bad >= 2       # one odd sentence says nothing about the engine
+                if self.on_card and ended and (other or self._model.processor):
                     if other:
                         self._back_to_vulkan()
                     else:
                         log.warning("the AI voice ended on the graphics card, so it uses the processor")
                         self._card = False
+                    self.stop()     # it can still run without an answer
                     self.start()
                     continue
                 self.stop()
                 raise Unusable("it did not answer") from error
+            self._bad = 0
             if filled:
                 sound = first_part(sound, self._model.rate)
                 if sound is None:

@@ -2266,7 +2266,7 @@ class SettingsPage(Page):
                                            "AMD card. If an engine does not work, Vulkan does the work.")
         self.engines = {"vulkan": Row("choice", "Vulkan"),
                         **{key: Row("choice", f"{engine.name} for {engine.maker}") for key, engine in GRAPHICS_ENGINES.items()}}
-        self.engines["vulkan"].set_note("Works with every graphics card. Nothing to download. The best start for everyone.")
+        self.engines["vulkan"].set_note("Works with every graphics card. Nothing more to download. The best start for everyone.")
         for key, row in self.engines.items():
             row.clicked.connect(lambda _=False, key=key: self._pick_engine(key))
             box.addWidget(row)
@@ -2451,9 +2451,10 @@ class SettingsPage(Page):
 
     def _copy_pc(self) -> None:
         delay = f"Usual delay: {statistics.median(self.delays):.1f} seconds" if self.delays else ""
-        chosen = self._settings.graphics
-        engine = f"Translator and AI voices: {GRAPHICS_ENGINES[chosen].name}" if chosen in GRAPHICS_ENGINES else ""
-        text = "\n".join(filter(None, (self.pc.text(), self.engine.text(), engine, delay, self.times)))
+        chosen, engine = self._settings.graphics, ()
+        if chosen in GRAPHICS_ENGINES:      # what these say is what really runs
+            engine = f"Chosen engine: {GRAPHICS_ENGINES[chosen].name}", self.translation.text(), self.voice_state.ai
+        text = "\n".join(filter(None, (self.pc.text(), self.engine.text(), *engine, delay, self.times)))
         QGuiApplication.clipboard().setText(text)
         self.copy_pc.setText("Copied")
         self._copied.start()

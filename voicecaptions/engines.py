@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import shutil
 import threading
+import time
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -87,9 +88,14 @@ def usable(root: Path, key: str) -> str:
     return key if key in ENGINES and installed(root, key) else VULKAN
 
 
+def cards(key: str) -> list[pc.Card]:
+    """The graphics cards that this engine can use. Not a chip inside the processor, which has no own memory."""
+    return [card for card in pc.cards() if key not in ENGINES or card.memory >= 3 * pc.GB
+            and any(word in card.name.upper() for word in ENGINES[key].cards)]
+
+
 def fits(key: str) -> bool:
-    """Whether this PC has a card of the maker. An unknown name must not lock anyone out of Vulkan."""
-    return key not in ENGINES or any(word in card.name.upper() for card in pc.cards() for word in ENGINES[key].cards)
+    return key not in ENGINES or bool(cards(key))
 
 
 def _unpack(archive: Path, take: dict[str, int], place: Path, stop: threading.Event) -> None:
@@ -97,17 +103,19 @@ def _unpack(archive: Path, take: dict[str, int], place: Path, stop: threading.Ev
         for name, size in take.items():
             part = files._part(place / name)
             have = 0
-            with z.open(name) as source, part.open("wb") as out:    # zipfile checks the CRC at the end
-                while data := source.read(4 * files._CHUNK):
-                    files._check(stop)
-                    have += len(data)
-                    if have > size:
-                        break
-                    out.write(data)
-            if have != size:
-                part.unlink()
-                raise files._Problem("The download failed its safety check.")
-            os.replace(part, place / name)
+            try:
+                with z.open(name) as source, part.open("wb") as out:    # zipfile checks the CRC at the end
+                    while data := source.read(4 * files._CHUNK):
+                        files._check(stop)
+                        have += len(data)
+                        if have > size:
+                            break
+                        out.write(data)
+                if have != size:
+                    raise files._Problem("The download failed its safety check.")
+                os.replace(part, place / name)
+            finally:
+                part.unlink(missing_ok=True)    # up to 2 GB
 
 
 def download(root: Path, key: str, status: Callable[[str, str], None], stop: threading.Event) -> bool:
@@ -118,7 +126,9 @@ def download(root: Path, key: str, status: Callable[[str, str], None], stop: thr
         status("downloading", "Checking the files.")
         engine, place = ENGINES[key], folder(root, key)
         archives = {place.parent / part.file.url.rpartition("/")[2]: part for part in engine.zips}
-        need = sum(sum(part.take.values()) for part in engine.zips) + 100_000_000
+        for old in place.glob("*.part"):        # the program was closed while it unpacked
+            old.unlink()
+        need = sum(sum(part.take.values()) for part in engine.zips) + 250_000_000   # with the Vulkan version
         for archive, part in archives.items():
             if not archive.is_file():
                 half = files._part(archive)
@@ -126,8 +136,7 @@ def download(root: Path, key: str, status: Callable[[str, str], None], stop: thr
         root.mkdir(parents=True, exist_ok=True)
         if shutil.disk_usage(root).free < need:
             raise files._Problem(f"This needs {need / 1e9:.1f} GB of free space on the disk.")
-        with files._lock:           # the translator must not use half a program
-            files.get_runtime(root, status, stop)
+        files.get_runtime(root, status, stop)
         for archive, part in archives.items():
             if not files._available(archive, part.file, stop):
                 files._download(archive, part.file, status, stop)
@@ -146,10 +155,15 @@ def download(root: Path, key: str, status: Callable[[str, str], None], stop: thr
 
 
 def remove(root: Path, key: str) -> None:
-    place = folder(root, key)
-    if place.is_dir():
-        (place / _PROGRAM).unlink(missing_ok=True)      # first, so that half an engine never counts as a whole one
-        shutil.rmtree(place)
+    place, end = folder(root, key), time.monotonic() + 8
+    while place.is_dir():
+        try:
+            (place / _PROGRAM).unlink(missing_ok=True)      # first, so that half an engine never counts as a whole one
+            shutil.rmtree(place)
+        except PermissionError:     # it still ends, or an antivirus program looks at it
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.3)
     for part in ENGINES[key].zips:
         archive = place.parent / part.file.url.rpartition("/")[2]
         for file in (archive, files._part(archive)):

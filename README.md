@@ -195,13 +195,13 @@ search field, press **Download**, and then **Use this voice**.
 
 ## Graphics engine: Vulkan, ROCm or CUDA
 
-The graphics engine is the part that lets the AI use your graphics card. **Vulkan** is included and works with every card.
-You do not have to change anything. In **Settings > Graphics engine** you can download another one for the translator and the
+The graphics engine is the part that lets the AI use your graphics card. **Vulkan** is the normal one and works with every
+card. You do not have to change anything. In **Settings > Graphics engine** you can download another one for the translator and the
 AI voices, and choose it by hand:
 
 | Engine | For | Download | On the disk |
 |---|---|---|---|
-| **Vulkan** | every graphics card | nothing, it is included | |
+| **Vulkan** | every graphics card | nothing more | |
 | **ROCm 10** | AMD Radeon RX 5000 or newer | 446 MB | 2.1 GB |
 | **CUDA 13.5** | NVIDIA GeForce GTX 16, RTX 20 or newer | 656 MB | 0.8 GB |
 
@@ -219,7 +219,8 @@ What we measured on one PC with an AMD RX 7900 XT (smaller is better):
 - **Captions always use Vulkan.** It was faster for them on our card.
 - You need only the normal driver of your graphics card. ROCm or the CUDA Toolkit on your PC is not needed and is not used.
 - ROCm needs about 0.5 GB more graphics memory for the fast AI voice, and about 1 GB less for the big one.
-- If the engine does not start or stops, the program goes back to Vulkan by itself, and says so in Settings.
+- If the engine does not start, or fails two times, the program goes back to Vulkan by itself, and says so in Settings.
+- Without the translator and the AI voices there are 31 MB more to download: the common part of all three engines.
 - **Delete these files** gives the space on the disk back.
 
 ## Captions in VR

@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 from dataclasses import replace
@@ -31,6 +32,7 @@ from voicecaptions.settings import Settings  # noqa: E402
 
 ctypes.windll.kernel32.SetErrorMode(3)
 AMD, NVIDIA = pc.Card("AMD Radeon RX 7900 XT", "1", 20 * pc.GB), pc.Card("NVIDIA GeForce RTX 4090", "1", 24 * pc.GB)
+CHIP = pc.Card("AMD Radeon(TM) 780M Graphics", "1", pc.GB // 2)
 
 
 class Small:
@@ -116,13 +118,24 @@ class FilesTest(unittest.TestCase):
             self.assertFalse(self.small.download("rocm"))
         self.assertFalse(engines.installed(self.root, "rocm"))
         self.small.stop.clear()
+        half = engines.folder(self.root, "rocm") / "ggml-hip.dll.part"
+        half.write_bytes(b"half")       # the program was closed at this moment
         self.assertTrue(self.small.download("rocm"))
         self.assertEqual(len(self.small.asked), 1)      # the zip was still there
+        self.assertFalse(half.exists())
         engine = engines.ENGINES["cuda"]
         with mock.patch.dict(engine.zips[0].take, {"ggml-cuda.dll": 3}):
             self.assertFalse(self.small.download("cuda"))
         self.assertIn("safety check", self.small.news[-1][1])
+        self.assertEqual(list(self.root.rglob("*.part")), [])
         self.assertFalse(engines.installed(self.root, "cuda"))
+
+    def test_delete_waits_for_a_program_that_ends(self) -> None:
+        self.small.download("rocm")
+        busy = (engines.folder(self.root, "rocm") / "llama-server.exe").open("rb")     # Windows locks it now
+        threading.Timer(0.5, busy.close).start()
+        engines.remove(self.root, "rocm")
+        self.assertFalse(engines.folder(self.root, "rocm").exists())
 
     def test_a_full_disk(self) -> None:
         with mock.patch.object(engines.shutil, "disk_usage", return_value=mock.Mock(free=1000)):
@@ -131,7 +144,8 @@ class FilesTest(unittest.TestCase):
         self.assertEqual(self.small.asked, [])
 
     def test_which_card(self) -> None:
-        for cards, answer in (([AMD], (True, False)), ([NVIDIA], (False, True)), ([AMD, NVIDIA], (True, True)), ([], (False, False))):
+        for cards, answer in (([AMD], (True, False)), ([NVIDIA], (False, True)), ([AMD, NVIDIA], (True, True)), ([NVIDIA, CHIP], (False, True)),
+                              ([], (False, False))):
             with mock.patch.object(pc, "cards", return_value=cards):
                 self.assertEqual((engines.fits("rocm"), engines.fits("cuda")), answer)
                 self.assertTrue(engines.fits("vulkan"))
@@ -220,6 +234,24 @@ class TranslatorTest(unittest.TestCase):
         self.assertEqual(self.places(), ["rocm", "rocm", "runtime"])
 
 
+    def test_vulkan_also_when_minutes_are_between_the_crashes(self) -> None:
+        t = translation.Translator(ROOT, lambda *event: None, engine="rocm")
+        late, used = [0.0], []
+
+        def serve():
+            used.append(t._engine)
+            t._worked = True
+            late[0] += 200      # so long it worked
+            if len(used) == 4:
+                t._stop.set()
+        clock = mock.Mock(monotonic=lambda: time.monotonic() + late[0])
+        with (mock.patch.object(t, "_serve", serve), mock.patch.object(translation, "time", clock),
+              mock.patch.object(files, "prepare", return_value=True), mock.patch.object(engines, "installed", return_value=True),
+              mock.patch.object(t._stop, "wait"), self.assertLogs("voicecaptions.translation")):
+            t._run(False)
+        self.assertEqual(used, ["rocm", "rocm", "vulkan", "vulkan"])
+
+
 class VoiceTest(unittest.TestCase):
     def ai(self, key: str = "zonos", free: float = 12.0) -> ai_voice.AiVoice:
         self.enterContext(mock.patch.object(engines, "installed", lambda root, key: True))
@@ -249,6 +281,32 @@ class VoiceTest(unittest.TestCase):
         with self.assertLogs("voicecaptions.ai_voice"):
             self.assertRaises(ai_voice.Unusable, self.ai("vox").start)
         self.assertEqual(self.used, ["rocm", "vulkan"])
+
+    def test_too_little_memory_for_the_engine_but_not_for_vulkan(self) -> None:
+        self.bad = ()
+        ai = self.ai(free=5.3)
+        with self.assertLogs("voicecaptions.ai_voice"):
+            ai.start()
+            self.assertEqual(self.used, ["vulkan"])
+            self.assertIn("ROCm needs more free graphics memory", ai.ready)
+            ai.stop()
+            with mock.patch.object(ai, "_free", lambda: 12 * pc.GB):
+                ai.start()
+        self.assertEqual(self.used, ["vulkan", "rocm"])
+        self.assertIn("with ROCm", ai.ready)
+
+    def test_it_lives_but_does_not_answer(self) -> None:
+        self.bad = ()
+        ai = self.ai()
+
+        def ask(*_):
+            if ai._engine == "rocm":
+                raise TimeoutError
+            return ai_voice.np.sin(ai_voice.np.arange(44100 * 2) / 9).astype(ai_voice.np.float32) * 0.3
+        with mock.patch.object(ai, "_ask", ask), self.assertLogs("voicecaptions.ai_voice"):
+            self.assertRaises(ai_voice.Unusable, ai.speak, "Hello my friend", "zonos:man:en", lambda *_: None)
+            ai.speak("Hello my friend", "zonos:man:en", lambda *_: None)
+        self.assertEqual(self.used, ["rocm", "rocm", "vulkan"])
 
     def test_a_crash_while_it_speaks(self) -> None:
         self.bad = ()
@@ -313,6 +371,10 @@ class ControllerTest(unittest.TestCase):
             self.settle()
             self.assertEqual(self.news()[-2:], [AiVoiceState("rocm"), AiVoiceState("cuda", "unfit")])
             self.assertEqual(worker.call_count, 3)
+            worker.call_args.args[1]("downloading", "5% downloaded.")
+            made.start.reset_mock()
+            self.change(graphics="vulkan")                      # the big download of the translator goes on
+            made.start.assert_called_once_with(True)
 
 
 class WindowTest(test_ui.WindowCase):
@@ -336,7 +398,8 @@ class WindowTest(test_ui.WindowCase):
         rows["rocm"].click()
         self.assertEqual(window.settings.graphics, "rocm")
         self.assertEqual([key for key, row in rows.items() if row.isChecked()], ["rocm"])
-        self.assertIn("Translator and AI voices: ROCm", self.copied(page.copy_pc))
+        window.set_status("translation", "ready", "")
+        self.assertIn("Chosen engine: ROCm", self.copied(page.copy_pc))
         window.show_ai_voice(AiVoiceState("rocm"))          # somebody deleted the files
         self.assertIn("Vulkan does the work", rows["rocm"].note)
         window.show_ai_voice(AiVoiceState("rocm", "ready"))

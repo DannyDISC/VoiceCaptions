@@ -404,7 +404,7 @@ class Translator:
             self._status(state, message)
 
     def _run(self, download: bool) -> None:
-        failures = 0
+        failures = crashes = 0
         while not self._stop.is_set():
             try:
                 if not files.prepare(self.root, self._tell, self._stop, download=download):
@@ -433,10 +433,12 @@ class Translator:
             if self._stop.is_set():
                 return
             failures += 1
-            if self._engine != engines.VULKAN and (failures >= 2 or not self._worked):
-                log.warning("%s did not work for the translator, so it uses Vulkan", engines.name(self._engine))
-                self._failed, self._engine, failures = self._engine, engines.VULKAN, 0
-                continue
+            if self._engine != engines.VULKAN:
+                crashes += 1        # also when hours are between them
+                if crashes >= 2 or not self._worked:
+                    log.warning("%s did not work for the translator, so it uses Vulkan", engines.name(self._engine))
+                    self._failed, self._engine, failures = self._engine, engines.VULKAN, 0
+                    continue
             if failures >= 3:
                 self._tell("error", "The translator could not start. "
                            "Try closing a game to free graphics memory, then try again.")
