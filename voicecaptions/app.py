@@ -24,9 +24,9 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QMessageBox
 import onnxruntime  # after PySide6, which brings the Visual C++ files that it needs
 
-from . import __version__, ai_voice, pc
+from . import __version__, ai_voice, found_voice, pc, translation_files
 from .audio import AudioCapture, list_microphones, list_sources
-from .events import AiVoiceState, Caption, Reply, SoundEvent, Spoken, VoiceState
+from .events import AiVoiceState, Caption, FoundVoice, FoundVoices, Reply, SoundEvent, Spoken, VoiceState
 from .languages import CAPTION_LANGUAGES, WINDOWS_LANGUAGES
 from .live import LiveTranslation
 from .mic import Microphone
@@ -90,6 +90,7 @@ class Bridge(QObject):
     voice_state = Signal(object)   # VoiceState
     voice_news = Signal(object)    # Spoken
     ai_voice = Signal(object)      # AiVoiceState
+    found_voices = Signal(object)  # FoundVoices
     spoken = Signal(str)           # a finished sentence of the person who uses this program
 
 
@@ -289,6 +290,8 @@ class Controller:
         self._vr: VrPanel | None = None
         self._voice: TypedVoice | None = None
         self._voice_downloads: dict[str, threading.Event] = {}
+        self._voice_search: threading.Event | None = None      # set: stop
+        self._found: tuple[FoundVoice, ...] = ()
         self._said: deque[tuple[str, str]] = deque(maxlen=20)  # spoken words and their language
 
         # Typed replies come from the window, their answers from the translator and the time limit from a
@@ -499,8 +502,9 @@ class Controller:
         self._jobs.submit(guarded)
 
     def _stop_all(self) -> None:
-        for stop in list(self._voice_downloads.values()):
-            stop.set()
+        for stop in (*self._voice_downloads.values(), self._voice_search):
+            if stop:
+                stop.set()
         for name in ("_microphone", "_capture", "_pipeline", "_engine", "_translator", "_detector", "_chatbox", "_xsoverlay", "_vr", "_voice"):
             self._stop_part(name)
 
@@ -585,6 +589,36 @@ class Controller:
         for key in ai_voice.MODELS:
             if key not in self._voice_downloads:
                 self.bridge.ai_voice.emit(AiVoiceState(key, "ready" if ai_voice.installed(self.root, key) else "missing"))
+        self._tell_found()
+
+    def _tell_found(self, state: str = "", message: str = "") -> None:
+        state = state or ("looking" if self._voice_search else "ready" if self._found else "")
+        if not self._closing:
+            self.bridge.found_voices.emit(FoundVoices(tuple(found_voice.here(self.root)), self._found, state, message))
+
+    def find_voices(self) -> None:
+        """The person wants to see the voices on Hugging Face. Nothing that they typed goes there."""
+        if self._voice_search is None:
+            self._voice_search = threading.Event()
+            threading.Thread(target=self._find_voices, args=(self._voice_search,), name="voice-search", daemon=True).start()
+
+    def _find_voices(self, stop: threading.Event) -> None:
+        self._tell_found()
+        try:
+            self._found = tuple(found_voice.search(stop))
+            state, message = "ready", ""
+        except translation_files._Cancelled:
+            state, message = "", ""
+        except Exception as error:
+            known = isinstance(error, translation_files._Problem)
+            log.warning("the search for voices did not work: %s", error if known else type(error).__name__)
+            state, message = "error", f"{error if known else 'The search did not work.'} Try again."
+        self._voice_search = None
+        self._tell_found(state, message)
+
+    @staticmethod
+    def _voice_files(key: str):
+        return found_voice if key.startswith("hf:") else ai_voice
 
     def ai_voice_files(self, key: str, action: str) -> None:
         """The person pressed a button of this AI voice: "download", "stop" or "remove"."""
@@ -602,17 +636,19 @@ class Controller:
             if not self._closing and state != "ready":
                 self.bridge.ai_voice.emit(AiVoiceState(key, {"checking": "downloading"}.get(state, state), message))
         try:
-            ai_voice.download(self.root, key, status, stop)
+            self._voice_files(key).download(self.root, key, status, stop)
         finally:
             del self._voice_downloads[key]
-        if not self._closing and ai_voice.installed(self.root, key):
+        if not self._closing and self._voice_files(key).installed(self.root, key):
             self.bridge.ai_voice.emit(AiVoiceState(key, "ready"))
+            self._tell_found()
             self.look_voice()
 
     def _remove_ai_voice(self, key: str) -> None:
         self._stop_part("_voice")       # Windows locks the files of a program that runs
         try:
-            ai_voice.remove(self.root, key)
+            self._voice_files(key).remove(self.root, key)
+            self.bridge.ai_voice.emit(AiVoiceState(key))
         except OSError as error:
             log.warning("could not delete the files of an AI voice: %s", type(error).__name__)
         self._look_ai_voices()
@@ -1332,6 +1368,8 @@ def main(root: Path) -> int:
     window.voice_look.connect(controller.look_voice)
     window.voice_test.connect(controller.test_voice)
     window.ai_voice.connect(controller.ai_voice_files)
+    window.find_voices.connect(controller.find_voices)
+    bridge.found_voices.connect(window.show_found_voices)
     bridge.ai_voice.connect(window.show_ai_voice)
     window.open_link.connect(lambda link: QDesktopServices.openUrl(QUrl(link)))
     rest = QTimer(window, interval=REST_AFTER, singleShot=True)

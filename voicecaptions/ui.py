@@ -34,7 +34,9 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__
-from .events import AiVoiceState, Caption, Reply, SoundEvent, Source, Spoken, Voice, VoiceState
+from .events import (
+    AiVoiceState, Caption, FoundVoice, FoundVoices, Reply, SoundEvent, Source, Spoken, Voice, VoiceState,
+)
 from .languages import (
     AI_VOICES, ARABIC_LETTERS, CAPTION_LANGUAGES, FINISHED_ONLY, WINDOWS_LANGUAGES, choose, voices_for,
 )
@@ -2002,6 +2004,8 @@ class VoicePage(SourcePage):
 
 
 def _voice_name(voice: Voice) -> str:
+    if voice.id.startswith("hf:"):
+        return f"{voice.name}, {voice.ai}"
     if voice.ai:
         return f"{voice.name}, {'woman' if voice.woman else 'man'}, {voice.ai}"
     country = QLocale.territoryToString(QLocale(voice.language).territory())
@@ -2038,6 +2042,141 @@ class AiVoiceBox(QWidget):
         self.state.setVisible(bool(message))
 
 
+class FoundVoiceBox(QWidget):
+    """One voice of the list "Find more voices"."""
+
+    pressed = Signal(str, str)      # FoundVoice.id, "download", "stop", "remove" or "use"
+
+    def __init__(self, voice: FoundVoice) -> None:
+        super().__init__()
+        self.found = voice
+        self._action = "download"
+        language = CAPTION_LANGUAGES[voice.code] + (f" ({voice.script.capitalize()} letters)" if voice.script else "")
+        name = voice.id.removeprefix("hf:")
+        licence = f"{voice.licence}: you may not earn money with it" if "NC" in voice.licence else voice.licence
+        self.words = f"{language} {voice.title} {name}".casefold()      # for the search field
+        box = QVBoxLayout(self)
+        box.setContentsMargins(16, 8, 16, 8)
+        box.setSpacing(4)
+        box.addWidget(_label(f"{language}: {voice.title}", "text", wrap=True))
+        # A long name has no spaces, so it needs places where a line may end.
+        box.addWidget(_label(f"{max(voice.size // 1_000_000, 1)} MB · {licence}\n" + re.sub(r"([/_.-])", "\\1\u200b", name),
+                             "note", wrap=True))
+        self.state = _label("", "text", wrap=True)
+        box.addWidget(self.state)
+        self.use, self.button = _button("Use this voice", primary=True), _button("Download")
+        self.use.clicked.connect(lambda: self.pressed.emit(voice.id, "use"))
+        self.button.clicked.connect(lambda: self.pressed.emit(voice.id, self._action))
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        bar.addWidget(self.use)
+        bar.addWidget(self.button)
+        bar.addStretch(1)
+        box.addLayout(bar)
+        self.show_state(AiVoiceState(voice.id))
+
+    def show_state(self, state: AiVoiceState) -> None:
+        self._action, text = {"downloading": ("stop", "Stop the download"), "ready": ("remove", "Delete")}.get(
+            state.state, ("download", "Download"))
+        self.button.setText(text)
+        self.use.setVisible(state.state == "ready")
+        # The file is called model.onnx, which tells the person nothing.
+        self.tell(state.message.removeprefix("model.onnx\n").replace("Downloading model.onnx", "Downloading"))
+
+    def tell(self, text: str) -> None:
+        self.state.setText(text)
+        self.state.setVisible(bool(text))
+
+
+class FindVoicesPage(Page):
+    """Voices of other people. The list comes only after a press on the button."""
+
+    look = Signal()
+    pressed = Signal(str, str)      # as in FoundVoiceBox
+
+    def __init__(self) -> None:
+        super().__init__("Find more voices")
+        self.boxes: dict[str, FoundVoiceBox] = {}
+        self._states: dict[str, AiVoiceState] = {}
+        self._news = FoundVoices()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Find a language or a voice")
+        self.search.setAccessibleName("Find a language or a voice")
+        self.search.textChanged.connect(self._filter)
+        bar = QHBoxLayout()
+        bar.setContentsMargins(14, 12, 22, 8)
+        bar.addWidget(self.search)
+        self.layout().insertLayout(1, bar)
+        box = self.card("", "Other people made these voices and put them on the website huggingface.co. They are small, they "
+                            "work without the graphics card, and your words stay on this PC. They sound simpler than the AI "
+                            "voices in Settings and cannot read numbers. We did not check them.")
+        self.button = _button("Look on Hugging Face", primary=True)
+        self.button.clicked.connect(self.look)
+        row = QHBoxLayout()
+        row.setContentsMargins(16, 4, 16, 8)
+        row.addWidget(self.button)
+        row.addStretch(1)
+        box.addLayout(row)
+        self.message = _label("", "text", wrap=True)
+        self.message.setContentsMargins(16, 0, 16, 8)
+        box.addWidget(self.message)
+        self._cards = {name: self.card(title) for name, title in (("here", "On this PC"), ("found", "On Hugging Face"))}
+        self.finish()
+        self._show()
+
+    def show_voices(self, news: FoundVoices) -> None:
+        self._news = news
+        self._show()
+
+    def show_state(self, state: AiVoiceState) -> None:
+        self._states[state.key] = state
+        if box := self.boxes.get(state.key):
+            box.show_state(state)
+
+    def _show(self) -> None:
+        news = self._news
+        here = {voice.id: voice for voice in news.here}
+        wanted = {"here": here, "found": {voice.id: voice for voice in news.found if voice.id not in here}}
+        if [*wanted["here"], *wanted["found"]] != list(self.boxes):     # else the page would jump during a download
+            for box in self.boxes.values():
+                box.setParent(None)
+                box.deleteLater()
+            self.boxes = {}
+            for name, voices in wanted.items():
+                for id, voice in voices.items():
+                    box = self.boxes[id] = FoundVoiceBox(voice)
+                    box.pressed.connect(self.pressed)
+                    self._cards[name].addWidget(box)
+                    self._drag.watch(box)
+        for id, box in self.boxes.items():
+            state = self._states.get(id)
+            box.show_state(state if state and state.state in ("downloading", "error") and id not in here else
+                           AiVoiceState(id, "ready" if id in here else "missing"))
+        self.button.setEnabled(news.state != "looking")
+        self._filter()
+
+    def _filter(self, _: str = "") -> None:
+        wanted = self.search.text().casefold().split()
+        shown = {"here": 0, "found": 0}
+        for id, box in self.boxes.items():
+            fits = all(word in box.words for word in wanted)
+            box.setVisible(fits)
+            shown["here" if any(voice.id == id for voice in self._news.here) else "found"] += fits
+        for name, card in self._cards.items():
+            card.parentWidget().setVisible(shown[name] > 0)
+        text = self._news.message
+        if self._news.state == "looking":
+            text = "Looking on Hugging Face. This takes about 10 seconds."
+        elif self._news.state == "ready":
+            count = shown["found"]
+            text = f"{count} {'voice' if count == 1 else 'voices'}. Write a language above to find yours." if count else (
+                "No voice fits these words. Try an English name, such as German." if wanted else
+                "No more voices that work in this program.")
+        self.message.setText(text)
+        self.message.setVisible(bool(text))
+        self.area.verticalScrollBar().setValue(0) if self.sender() is self.search else None
+
+
 class SettingsPage(Page):
     vr_pin = Signal()     # the panel stays where the person looks in five seconds
     vr_test = Signal()
@@ -2046,6 +2185,7 @@ class SettingsPage(Page):
     ai_voice = Signal(str, str)     # key, "download", "stop" or "remove"
     open_link = Signal(str)
     open_voices = Signal()
+    open_find_voices = Signal()
     open_typed_language = Signal()
     changed = Signal(str, object)  # name of the setting, new value
     open_sources = Signal()
@@ -2172,6 +2312,9 @@ class SettingsPage(Page):
         for part in self.ai_voices.values():
             part.pressed.connect(self.ai_voice)
             box.addWidget(part)
+        self.find_voices = Row("link", "Find more voices", "From Hugging Face, for more languages. Simple and small")
+        self.find_voices.clicked.connect(self.open_find_voices)
+        box.addWidget(self.find_voices)
         self.voice_state = VoiceState()
 
         box = self.card("Sound labels")
@@ -2378,7 +2521,8 @@ class SettingsPage(Page):
         self.switches["voice"].setEnabled(s.vrchat)
         self.switches["voice"].set_note("Everyone near you can hear it." if s.vrchat else
                                         "First turn on: Type replies to VRChat")
-        for widget in (self.voice_text, self.typed_language, self.voice, self.voice_buttons, *self.ai_voices.values()):
+        for widget in (self.voice_text, self.typed_language, self.voice, self.voice_buttons, self.find_voices,
+                       *self.ai_voices.values()):
             widget.setVisible(on)
         self.switches["voice_slow"].setVisible(False)
         self.voice_answer.setVisible(on and bool(self.voice_answer.text()))
@@ -2406,7 +2550,8 @@ class SettingsPage(Page):
                 if any(code in info.languages for info in AI_VOICES.values()):
                     more.append("Or download an AI voice below." if more else "Download an AI voice below.")
                 lines.append(f"There is no {language} voice yet. {' '.join(more)}" if more else
-                             f"No voice speaks {language}. Only your text is sent.")
+                             f"There is no {language} voice yet. Perhaps you find one under Find more voices below. "
+                             "Without a voice, only your text is sent.")
             if state.ai:
                 lines.append(state.ai)
         self.voice_text.setText("\n\n".join(lines))
@@ -2475,6 +2620,7 @@ class CaptionWindow(QWidget):
     voice_look = Signal()
     voice_test = Signal()
     ai_voice = Signal(str, str)     # key, "download", "stop" or "remove"
+    find_voices = Signal()          # look on Hugging Face
     open_link = Signal(str)      # a web page or a page of the Windows settings
     closing = Signal()
     update_check = Signal()
@@ -2556,8 +2702,9 @@ class CaptionWindow(QWidget):
         for code, row in self.typed_language_page.rows.items():
             if code not in WINDOWS_LANGUAGES:
                 row.set_note("Only an AI voice speaks it" if any(code in info.languages for info in AI_VOICES.values())
-                             else "No voice speaks it")
+                             else "Perhaps under Find more voices")
         self.voice_page = VoicePage()
+        self.find_voices_page = FindVoicesPage()
         self.caption_language_pages = {
             name: LanguagePage(CAPTION_LANGUAGES, title, first="en", note="No extra files needed")
             for (_, name), title in zip(CAPTION_CHOICES, ("Caption language", "Second language"))}
@@ -2570,7 +2717,8 @@ class CaptionWindow(QWidget):
         self.pages = QStackedWidget(self)
         for page in (main, self.settings_page, self.source_page, self.language_page, self.replies_page, self.notes_page,
                      *self.caption_language_pages.values(), *self.reply_language_pages.values(),
-                     self.mic_page, self.own_language_page, self.typed_language_page, self.voice_page):
+                     self.mic_page, self.own_language_page, self.typed_language_page, self.voice_page,
+                     self.find_voices_page):
             self.pages.addWidget(page)
         self._main = main
         outer = QVBoxLayout(self)
@@ -2598,6 +2746,9 @@ class CaptionWindow(QWidget):
         self.settings_page.open_typed_language.connect(self._open_typed_language)
         self.typed_language_page.picked.connect(lambda code: self._picked("voice_language", code))
         self.voice_page.picked.connect(self._picked_voice)
+        self.settings_page.open_find_voices.connect(lambda: self.pages.setCurrentWidget(self.find_voices_page))
+        self.find_voices_page.look.connect(self.find_voices)
+        self.find_voices_page.pressed.connect(self._pressed_found_voice)
         self.settings_page.open_sources.connect(self._open_sources)
         self.settings_page.open_languages.connect(self._open_languages)
         self.settings_page.open_caption_languages.connect(self._open_caption_languages)
@@ -2623,7 +2774,7 @@ class CaptionWindow(QWidget):
         for name, page in self.caption_language_pages.items():
             page.picked.connect(lambda code, name=name: self._picked(name, code))
         for page in (self.source_page, self.language_page, self.mic_page, self.own_language_page, self.typed_language_page,
-                     self.voice_page, *self.caption_language_pages.values()):
+                     self.voice_page, self.find_voices_page, *self.caption_language_pages.values()):
             page.back.connect(lambda: self.pages.setCurrentWidget(self.settings_page))
 
         self._restore_geometry()
@@ -2862,7 +3013,25 @@ class CaptionWindow(QWidget):
             self.settings_page.show_voice_answer(news.text)
 
     def show_ai_voice(self, state: AiVoiceState) -> None:
-        self.settings_page.ai_voices[state.key].show_state(state)
+        (self.settings_page.ai_voices.get(state.key) or self.find_voices_page).show_state(state)
+
+    def show_found_voices(self, news: FoundVoices) -> None:
+        self.find_voices_page.show_voices(news)
+
+    def _pressed_found_voice(self, id: str, action: str) -> None:
+        if action != "use":
+            self.ai_voice.emit(id, action)
+            return
+        box = self.find_voices_page.boxes[id]
+        code, language = box.found.code, CAPTION_LANGUAGES[box.found.code]
+        same = {voice.id for voice in voices_for(code, self.settings_page.voice_state.voices)}
+        self._change("voices", [*(one for one in self.settings.voices if one not in {*same, id}), id])
+        for other in self.find_voices_page.boxes.values():
+            if other.found.code == code:
+                other.tell("")
+        box.tell("This voice speaks your words now." if self.settings.spoken_language() == code else
+                 f"This voice speaks when your words are {language}. For that, go back and choose {language} under "
+                 "The language that I type, or translate your replies into it.")
 
     def _open_voices(self) -> None:
         page, voice = self.settings_page, self.settings_page.current_voice()

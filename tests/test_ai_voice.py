@@ -276,6 +276,8 @@ class TypedAiVoiceTest(test_voice.SpeakingTest):
         test = self
 
         class Ai:
+            ready = "The AI voice is ready."
+
             def __init__(self, root, key, safe):
                 self.key, self.runs, self.on_card = key, False, True
 
@@ -341,6 +343,11 @@ class TypedAiVoiceTest(test_voice.SpeakingTest):
         self.voice.typing()
         self.assertTrue(wait_for(lambda: self.log[-1] == ("start", "zonos")))
         self.assertEqual(self.end_of("Hello you").state, "done")
+
+    def test_a_strange_error_does_not_end_the_voice(self) -> None:
+        with mock.patch.object(voice.TypedVoice, "_start_ai", side_effect=KeyError), self.assertLogs("voicecaptions.voice", "WARNING"):
+            self.restart("zonos")
+            self.assertEqual(self.end_of("Hello you").state, "done")
 
     def test_a_windows_voice_ends_the_ai(self) -> None:
         self.restart("zonos")

@@ -42,7 +42,7 @@ SAMPLES = Path(__file__).with_name("voices")
 PEOPLE = (("man", "Milo"), ("woman", "Mia"))    # the first one is used until the person chooses
 GOOD, POOR = 0.8, 0.5       # how alike the typed and the heard words must be
 _TAG = {"zh": "zh-CN"}      # one voice for both ways to write Chinese, see languages.voices_for
-_HEARD_AS = {"nb": "no"}    # the code of the speech AI
+_HEARD_AS = {"nb": "no", "kk-Cyrl": "kk", "mn-Cyrl": "mn"}     # the code of the speech AI
 _ROOM = 1.5 * pc.GB         # graphics memory that must stay free for the game
 _FULL = 0.5 * pc.GB         # with less than this, the voice moves to the processor
 _LONGEST = 25.0             # seconds of speech
@@ -106,18 +106,26 @@ _downloads = threading.Lock()
 
 def download(root: Path, key: str, status: Callable[[str, str], None], stop: threading.Event) -> bool:
     """Get the files of one voice AI. The window named them, their size and their source before the click."""
+    def work() -> None:
+        status("downloading", "Checking the files.")
+        with files._lock:       # the translator must not use half a program
+            repair, needed = files.runtime_missing(root, stop)
+            for path, item in needed.items():
+                files._download(path, item, status, stop)
+            if repair:
+                files.unpack_runtime(root, repair, stop)
+        for path, item in _paths(root, key).items():
+            if not files._available(path, item, stop):
+                files._download(path, item, status, stop)
+    return guarded(work, status, stop)
+
+
+def guarded(work: Callable[[], None], status: Callable[[str, str], None], stop: threading.Event) -> bool:
+    """One download after the other. Its problems become words for the person, without private paths."""
     try:
         with _downloads:
-            status("downloading", "Checking the files.")
-            with files._lock:       # the translator must not use half a program
-                repair, needed = files.runtime_missing(root, stop)
-                for path, item in needed.items():
-                    files._download(path, item, status, stop)
-                if repair:
-                    files.unpack_runtime(root, repair, stop)
-            for path, item in _paths(root, key).items():
-                if not files._available(path, item, stop):
-                    files._download(path, item, status, stop)
+            files._check(stop)      # it can have waited for another one
+            work()
         status("ready", "")
         return True
     except files._Cancelled:
@@ -149,6 +157,14 @@ def _plain(text: str) -> str:
 
 def alike(typed: str, heard: str) -> float:
     return difflib.SequenceMatcher(None, _plain(typed), _plain(heard), autojunk=False).ratio()
+
+
+def judge(text: str, sound: np.ndarray, rate: int, code: str, check: Check) -> float:
+    """How right the words are, 0 to 1. Also 1 when nobody can tell: "3 €" can be heard as "three euros"."""
+    if re.search(r"\d", text) or not len(sound):
+        return float(len(sound) > 0)
+    heard = check(sound, rate, _HEARD_AS.get(code, code))
+    return 1.0 if heard is None else alike(text, heard)
 
 
 def resample(sound: np.ndarray, rate: int, new: int = 16000) -> np.ndarray:
@@ -199,6 +215,11 @@ class AiVoice:
         self._closed = False
 
     # -- the program
+
+    @property
+    def ready(self) -> str:
+        return ("The AI voice is ready. It uses the graphics card." if self.on_card else
+                "The AI voice is ready. It uses the processor, so each sentence takes some seconds.")
 
     @property
     def runs(self) -> bool:
@@ -359,12 +380,7 @@ class AiVoice:
                 sound = first_part(sound, self._model.rate)
                 if sound is None:
                     continue
-            if not len(sound):
-                continue
-            heard = check(sound, self._model.rate, _HEARD_AS.get(code, code))
-            if heard is None or re.search(r"\d", text):     # "3 €" can be heard as "three euros"
-                return sound, self._model.rate
-            score = alike(text, heard)
+            score = judge(text, sound, self._model.rate, code, check)
             if best is None or score > best[0]:
                 best = score, sound
             if score >= GOOD:

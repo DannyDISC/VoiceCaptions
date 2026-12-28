@@ -100,7 +100,7 @@ def protected(name: str) -> bool:
     top = name.split("/")[0]
     return (top in ("update", ".git", "crash.txt") or top.startswith(("settings.json", "log.txt"))
             or name.startswith("engine/translator") or (top == "engine" and name.endswith(".zip"))
-            or (top == "models" and name.endswith((".bin", ".gguf", ".part"))))
+            or (top == "models" and (name.endswith((".bin", ".gguf", ".part")) or name.startswith("models/voices/"))))
 
 
 def patient(work: Callable, *arguments):

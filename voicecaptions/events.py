@@ -90,10 +90,35 @@ class VoiceState:
 
 
 @dataclass(frozen=True)
+class FoundVoice:
+    """A voice that somebody put on Hugging Face, see found_voice.py."""
+
+    id: str                           # "hf:owner/name", also its Voice.id
+    revision: str
+    title: str                        # "Male podcast"
+    code: str                         # its language, as in CAPTION_LANGUAGES
+    script: str                       # "cyrillic", "" when it is not named
+    licence: str                      # "CC BY-NC 4.0". NC: not for earning money
+    size: int                         # bytes
+    sha256: str
+    downloads: int
+
+
+@dataclass(frozen=True)
+class FoundVoices:
+    """The voices of other people: those on this PC, and what the last search found."""
+
+    here: tuple[FoundVoice, ...] = ()
+    found: tuple[FoundVoice, ...] = ()
+    state: str = ""                   # "", "looking", "ready" or "error"
+    message: str = ""
+
+
+@dataclass(frozen=True)
 class AiVoiceState:
     """The files of one AI voice, see AI_VOICES in languages.py."""
 
-    key: str                          # "zonos" or "vox"
+    key: str                          # "zonos", "vox" or FoundVoice.id
     state: str = "missing"            # "missing", "downloading", "ready" or "error"
     message: str = ""
 

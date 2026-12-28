@@ -24,7 +24,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import ai_voice
+from . import ai_voice, found_voice
 from .audio import (_CAPTURE, _GUID, _IID_AUDIO_CLIENT, _activate, _check, _Com, _com, _default_output_id, _Device, _device,
                     _microphones, _MicReader, _output_devices, _processes, _WaveFormat)
 from .events import Spoken, Voice, VoiceState
@@ -377,7 +377,7 @@ class TypedVoice:
                  check: ai_voice.Check = lambda sound, rate, code: None, safe: bool = False) -> None:
         self._on_state, self._on_news = on_state, on_news
         self._root, self._check, self._safe = root, check, safe     # for the AI voices; no root: only those of Windows
-        self._ai: ai_voice.AiVoice | None = None
+        self._ai: ai_voice.AiVoice | found_voice.Speaker | None = None
         self._state = VoiceState()
         self._wake = False
         self._later: dict[str, float] = {}      # when an AI voice that had not enough memory may try again
@@ -469,7 +469,10 @@ class TypedVoice:
                     self._find()
                 if job is None:
                     if wake:
-                        self._start_ai()
+                        try:
+                            self._start_ai()
+                        except Exception as error:      # the thread must live on, for the voices of Windows
+                            log.warning("the AI voice did not start: %s", type(error).__name__)
                     continue
                 try:
                     news = self._speak(job)
@@ -483,12 +486,14 @@ class TypedVoice:
     def _find(self) -> Cable | None:
         problem, cable, self._echo, self._why = "", None, (), "the virtual microphone had a problem. See Settings."
         self._voices = ai_voice.voices(self._root) if self._root else []
+        found = found_voice.voices(self._root) if self._root else []
         try:
             self._voices += list_voices()
         except OSError as error:
             log.warning("could not list the voices: %s", error)
-            if not self._voices:
+            if not self._voices and not found:
                 problem = "Windows does not give its voices to this program."
+        self._voices += found           # the last ones, so that they speak only when they are chosen or alone
         try:
             cable = find_cable()
             if not cable:
@@ -518,12 +523,13 @@ class TypedVoice:
         if text != self._state.ai:
             self._show(replace(self._state, ai=text))
 
-    def _ai_for(self, voice: Voice) -> ai_voice.AiVoice:
-        key = voice.id.split(":")[0]
+    def _ai_for(self, voice: Voice) -> ai_voice.AiVoice | found_voice.Speaker:
+        found = voice.ai == found_voice.KIND
+        key = voice.id if found else voice.id.split(":")[0]
         if self._ai is None or self._ai.key != key:
             if self._ai:
                 self._ai.stop()
-            self._ai = ai_voice.AiVoice(self._root, key, self._safe)
+            self._ai = (found_voice.Speaker if found else ai_voice.AiVoice)(self._root, key, self._safe)
         if not self._running:       # `stop` can have come before this one existed
             self._ai.close()
         if not self._ai.runs:
@@ -558,8 +564,7 @@ class TypedVoice:
         return found or [voice]
 
     def _ai_ready(self) -> None:
-        self._tell_ai("The AI voice is ready. It uses the graphics card." if self._ai.on_card else
-                      "The AI voice is ready. It uses the processor, so each sentence takes some seconds.")
+        self._tell_ai(self._ai.ready)
 
     def _ai_failed(self, voice: Voice, error: Exception) -> None:
         log.info("no %s: %s", voice.ai, error)
@@ -570,6 +575,7 @@ class TypedVoice:
 
     def _make(self, voice: Voice, code: str, text: str) -> tuple[Voice, np.ndarray, int]:
         """The sound, and the voice that said it: when an AI cannot, another voice of this language does."""
+        problem = ai_voice.Unusable("no voice could say it")
         for one in self._candidates(voice, code):
             if not one.ai:
                 return one, *make_speech(text, one.id)
@@ -579,7 +585,8 @@ class TypedVoice:
                 return one, sound, rate
             except ai_voice.Unusable as error:
                 self._ai_failed(one, error)
-        raise ai_voice.Unusable("no voice could say it")
+                problem = error
+        raise problem
 
     def _speak(self, job: _Job) -> Spoken:
         cable = self._find()            # now: devices come and go, and the person can add a voice at any moment
@@ -599,9 +606,16 @@ class TypedVoice:
             strange = strange_words(text, job.code)
         if voice.ai:
             self._on_news(Spoken(job.id, "speaking", f"{voice.name} gets ready"))
+        if voice.ai == found_voice.KIND and not job.id:     # the test has numbers, and these voices cannot read them
+            text = found_voice.sentence(job.code)
+            if not text:
+                return Spoken(0, "problem", f"Write a {language} sentence in the reply box to hear this voice.")
         try:
             voice, sound, rate = self._make(voice, job.code, text)
-        except ai_voice.Unusable:
+        except ai_voice.Unusable as error:
+            if str(error) == "numbers":
+                return Spoken(job.id, "problem", "Not spoken: this voice cannot read numbers. Write them as words, or choose "
+                                                 "another voice.")
             return Spoken(job.id, "problem", "Not spoken: the AI voice could not say this clearly. Try other words.")
         sound = fit(sound, rate)
         if sound is None:

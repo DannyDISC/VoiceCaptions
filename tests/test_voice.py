@@ -383,12 +383,12 @@ class WindowTest(test_ui.WindowCase):
         page.voice_cable.click()
         page.voice_add.click()
         self.assertEqual(self.links, ["https://vb-audio.com/Cable/", "ms-settings:speech"])
-        for code, words in (("ko", "choose Korean"), ("sw", "Download an AI voice below"), ("lt", "No voice speaks Lithuanian")):
+        for code, words in (("ko", "choose Korean"), ("sw", "Download an AI voice below"), ("lt", "There is no Lithuanian voice yet. Perhaps you find one under Find more voices")):
             window._change("reply_translate", True)
             window._change("reply_language", code)
             self.assertIn(words, page.voice_text.text())
         self.assertEqual(window.typed_language_page.rows["sw"].note, "Only an AI voice speaks it")
-        self.assertEqual(window.typed_language_page.rows["lt"].note, "No voice speaks it")
+        self.assertEqual(window.typed_language_page.rows["lt"].note, "Perhaps under Find more voices")
         self.assertEqual(window.typed_language_page.rows["sv"].note, "")
         window.show_voice_state(VoiceState("error", tuple(VOICES), CABLE.record.label, "Windows plays all sound into it."))
         self.assertIn("Windows plays all sound", page.voice_text.text())
