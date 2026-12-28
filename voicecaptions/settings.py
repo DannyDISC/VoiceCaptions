@@ -70,6 +70,7 @@ class Settings:
     voice: bool = False
     voice_language: str = "en"       # of the words that the person types, when they are not translated
     voices: list[str] = field(default_factory=list)  # Voice.id, at most one for each language. The others: the first one
+    voice_slow: bool = False         # the fast AI voice speaks slower
 
     # The caption panel in SteamVR
     vr_panel: bool = False

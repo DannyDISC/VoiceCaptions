@@ -1,6 +1,6 @@
 """A computer voice says the typed words, so that people who do not read the chatbox can hear them.
 
-The voices are those of Windows itself. They work on this PC, and the person adds more languages in Windows.
+The voices are those of Windows itself, and optional AI voices (ai_voice.py). All of them work on this PC.
 VRChat hears them through a virtual microphone: a sound device whose playing side leads to a recording side.
 Nothing is ever played on a real speaker.
 """
@@ -17,15 +17,18 @@ import time
 import unicodedata
 from collections import deque
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from ctypes import POINTER, byref, c_void_p, wintypes
+from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
 
+from . import ai_voice
 from .audio import (_CAPTURE, _GUID, _IID_AUDIO_CLIENT, _activate, _check, _Com, _com, _default_output_id, _Device, _device,
                     _microphones, _MicReader, _output_devices, _processes, _WaveFormat)
 from .events import Spoken, Voice, VoiceState
-from .languages import CAPTION_LANGUAGES, choose
+from .languages import AI_VOICES, CAPTION_LANGUAGES, choose, voices_for
 from .settings import Settings
 from .translation import _SCRIPTS
 
@@ -39,6 +42,8 @@ QUIET_BEFORE, QUIET_AFTER = 0.25, 0.2   # seconds. VRChat needs a moment until i
 STUCK = 2.0             # seconds in which the device takes no sound
 ECHO = 1.0              # seconds after the last word
 PATIENCE = 15.0         # seconds for one voice
+IDLE = 15 * 60          # seconds without words until an AI voice gives its memory back
+TRY_AGAIN = 5 * 60
 LATER = 0.7             # seconds until VRChat has shown what it heard
 
 
@@ -368,9 +373,15 @@ class TypedVoice:
     """Its own thread makes and plays the words, one message after the other. All methods return at once."""
 
     def __init__(self, settings: Settings, on_state: Callable[[VoiceState], None],
-                 on_news: Callable[[Spoken], None]) -> None:
+                 on_news: Callable[[Spoken], None], root: Path | None = None,
+                 check: ai_voice.Check = lambda sound, rate, code: None, safe: bool = False) -> None:
         self._on_state, self._on_news = on_state, on_news
-        self._chosen = list(settings.voices)
+        self._root, self._check, self._safe = root, check, safe     # for the AI voices; no root: only those of Windows
+        self._ai: ai_voice.AiVoice | None = None
+        self._state = VoiceState()
+        self._wake = False
+        self._later: dict[str, float] = {}      # when an AI voice that had not enough memory may try again
+        self._chosen, self._code, self._slow = list(settings.voices), settings.spoken_language(), settings.voice_slow
         self._voices: list[Voice] = []
         self._changed = threading.Condition()
         self._jobs: deque[_Job] = deque()
@@ -387,7 +398,21 @@ class TypedVoice:
         return mic in self._echo and time.monotonic() < self._quiet_at
 
     def set(self, settings: Settings) -> None:
-        self._chosen = list(settings.voices)
+        now = list(settings.voices), settings.spoken_language()
+        changed = now != (self._chosen, self._code)
+        (self._chosen, self._code), self._slow = now, settings.voice_slow
+        if changed:
+            self.wake()
+
+    def typing(self) -> None:
+        """Words will come soon, and an AI voice that rests needs some seconds to start."""
+        if (ai := self._ai) and not ai.runs:
+            self.wake()
+
+    def wake(self) -> None:
+        with self._changed:
+            self._wake = True
+            self._changed.notify()
 
     def look(self) -> None:
         """Voices or devices can be new."""
@@ -410,21 +435,41 @@ class TypedVoice:
             jobs = list(self._jobs)
             self._jobs.clear()
             self._changed.notify()
+        if ai := self._ai:
+            ai.close()
         self._thread.join(2.0)
         for job in jobs:
             self._on_news(Spoken(job.id, "problem", "Not spoken: the voice was turned off."))
 
     def _run(self) -> None:
+        try:
+            self._work()
+        finally:
+            if self._ai:
+                self._ai.stop()
+
+    def _work(self) -> None:
         with _com():
             while True:
                 with self._changed:
-                    self._changed.wait_for(lambda: self._look or self._jobs or not self._running)
+                    awake = self._changed.wait_for(
+                        lambda: bool(self._look or self._wake or self._jobs or not self._running),
+                        IDLE if self._ai and self._ai.runs else None)
                     if not self._running:
                         return
                     look, self._look = self._look, False
-                    job = None if look else self._jobs.popleft()
+                    wake, self._wake = self._wake or look, False
+                    job = self._jobs.popleft() if self._jobs and not look else None
+                if not awake:
+                    log.info("the AI voice rests")
+                    self._ai.stop()
+                    self._tell_ai("The AI voice rests and uses no graphics memory. It starts again when you type.")
+                    continue
                 if look:
                     self._find()
+                if job is None:
+                    if wake:
+                        self._start_ai()
                     continue
                 try:
                     news = self._speak(job)
@@ -437,11 +482,13 @@ class TypedVoice:
 
     def _find(self) -> Cable | None:
         problem, cable, self._echo, self._why = "", None, (), "the virtual microphone had a problem. See Settings."
+        self._voices = ai_voice.voices(self._root) if self._root else []
         try:
-            self._voices = list_voices()
+            self._voices += list_voices()
         except OSError as error:
             log.warning("could not list the voices: %s", error)
-            self._voices, problem = [], "Windows does not give its voices to this program."
+            if not self._voices:
+                problem = "Windows does not give its voices to this program."
         try:
             cable = find_cable()
             if not cable:
@@ -458,10 +505,81 @@ class TypedVoice:
                              "your headset as the output.")
         except OSError as error:
             log.warning("could not look for the virtual microphone: %s", error)
-        if self._running:
-            self._on_state(VoiceState("error" if problem else "ok", tuple(self._voices),
-                                      cable.record.label if cable else "", problem))
+        self._show(VoiceState("error" if problem else "ok", tuple(self._voices), cable.record.label if cable else "",
+                              problem, self._state.ai))
         return None if problem else cable
+
+    def _show(self, state: VoiceState) -> None:
+        self._state = state
+        if self._running:
+            self._on_state(state)
+
+    def _tell_ai(self, text: str) -> None:
+        if text != self._state.ai:
+            self._show(replace(self._state, ai=text))
+
+    def _ai_for(self, voice: Voice) -> ai_voice.AiVoice:
+        key = voice.id.split(":")[0]
+        if self._ai is None or self._ai.key != key:
+            if self._ai:
+                self._ai.stop()
+            self._ai = ai_voice.AiVoice(self._root, key, self._safe)
+        if not self._running:       # `stop` can have come before this one existed
+            self._ai.close()
+        if not self._ai.runs:
+            self._tell_ai("The AI voice starts. This takes a few seconds.")
+        return self._ai
+
+    def _start_ai(self) -> None:
+        """Before the first words, because this takes some seconds."""
+        voice = choose(self._code, self._voices, self._chosen)
+        if voice is None or not voice.ai:
+            if self._ai:
+                self._ai.stop()
+            self._tell_ai("")
+            return
+        for one in self._candidates(voice, self._code):
+            if not one.ai:
+                return
+            try:
+                self._ai_for(one).start()
+                self._ai_ready()
+                return
+            except ai_voice.Unusable as error:
+                self._ai_failed(one, error)
+
+    def _candidates(self, voice: Voice, code: str) -> list[Voice]:
+        """This voice first. When it is an AI and cannot speak, one of the fast AI and then one of Windows can."""
+        found = [voice] if time.monotonic() >= self._later.get(voice.ai, 0) else []
+        big = AI_VOICES["vox"].name
+        for other in voices_for(code, self._voices) if voice.ai else ():
+            if other.ai not in (voice.ai, big) and other.ai not in (one.ai for one in found):
+                found.append(other)
+        return found or [voice]
+
+    def _ai_ready(self) -> None:
+        self._tell_ai("The AI voice is ready. It uses the graphics card." if self._ai.on_card else
+                      "The AI voice is ready. It uses the processor, so each sentence takes some seconds.")
+
+    def _ai_failed(self, voice: Voice, error: Exception) -> None:
+        log.info("no %s: %s", voice.ai, error)
+        if "memory" in str(error):
+            self._later[voice.ai] = time.monotonic() + TRY_AGAIN
+        self._tell_ai("The big AI voice needs more free graphics memory. Another voice speaks, when there is one."
+                      if "memory" in str(error) else "The AI voice could not say it. Another voice speaks, when there is one.")
+
+    def _make(self, voice: Voice, code: str, text: str) -> tuple[Voice, np.ndarray, int]:
+        """The sound, and the voice that said it: when an AI cannot, another voice of this language does."""
+        for one in self._candidates(voice, code):
+            if not one.ai:
+                return one, *make_speech(text, one.id)
+            try:
+                sound, rate = self._ai_for(one).speak(text, one.id, self._check, self._slow)
+                self._ai_ready()
+                return one, sound, rate
+            except ai_voice.Unusable as error:
+                self._ai_failed(one, error)
+        raise ai_voice.Unusable("no voice could say it")
 
     def _speak(self, job: _Job) -> Spoken:
         cable = self._find()            # now: devices come and go, and the person can add a voice at any moment
@@ -479,7 +597,12 @@ class TypedVoice:
         if strange:     # decorated letters, as many names in VRChat have, can become normal ones
             text = unicodedata.normalize("NFKC", text)
             strange = strange_words(text, job.code)
-        sound, rate = make_speech(text, voice.id)
+        if voice.ai:
+            self._on_news(Spoken(job.id, "speaking", f"{voice.name} gets ready"))
+        try:
+            voice, sound, rate = self._make(voice, job.code, text)
+        except ai_voice.Unusable:
+            return Spoken(job.id, "problem", "Not spoken: the AI voice could not say this clearly. Try other words.")
         sound = fit(sound, rate)
         if sound is None:
             return Spoken(job.id, "problem", f"Not spoken: the {language} voice cannot read these letters."

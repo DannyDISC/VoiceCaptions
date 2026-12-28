@@ -89,7 +89,7 @@ Microsoft's conditions are in `python/LICENSE.txt`, under "Additional Conditions
 
 ## Whisper models
 
-The two big speech files, `ggml-large-v3.bin` and `ggml-medium-q5_0.bin`, are **not** in the zip. "Download Files.bat" gets them from Hugging Face:
+The two big speech files, `ggml-large-v3-q5_0.bin` and `ggml-medium-q5_0.bin`, are **not** in the zip. "Download Files.bat" gets them from Hugging Face:
 https://huggingface.co/ggerganov/whisper.cpp/tree/5359861c739e955e79d9a303bcbc70fb988958b1
 
 The models are made by OpenAI (Copyright (c) 2022 OpenAI) and converted by the whisper.cpp project. The licence there is MIT. OpenAI's own pages say MIT (https://github.com/openai/whisper) and Apache-2.0 (Hugging Face). Both allow free use.
@@ -104,6 +104,22 @@ The app ZIP does not contain the optional translation engine or model.
 | Tencent Hy-MT3 translation weights | [1.8B Q4_K_M](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/tree/02969629feae5b30a9c084179517a5de188f8862), unchanged | Apache-2.0 | `licenses/Hy-MT3.txt` |
 | llama.cpp and ggml | [b13368 Windows x64 Vulkan](https://github.com/ggml-org/llama.cpp/releases/tag/b13368), selected files unchanged | MIT for the project | `licenses/llama.cpp.txt` |
 | LLVM OpenMP (`libomp.dll`) | Included with that build, unchanged | Apache-2.0 WITH LLVM-exception and included notices | `licenses/LLVM-OpenMP.txt` |
+
+## Optional AI voices
+
+These files are downloaded from Hugging Face only after the user presses **Download** for this voice. The app ZIP does not
+contain them. They run in the same llama.cpp program as the translator.
+
+| Part | Version and source | Licence | Licence text |
+|---|---|---|---|
+| ZONOS3-Mini by Zyphra, two GGUF files | [ggml-org/ZONOS3-Mini-GGUF](https://huggingface.co/ggml-org/ZONOS3-Mini-GGUF/tree/932e429e3c75b5eda8325bf9c21f6c3d2b3059e2), unchanged | Apache-2.0 (model card) | `licenses/Apache-2.0.txt` |
+| VoxCPM2 by OpenBMB, two GGUF files | [ggml-org/VoxCPM2-GGUF](https://huggingface.co/ggml-org/VoxCPM2-GGUF/tree/7ea3060b0878d56dc14325b24daadd18de7a943c), unchanged | Apache-2.0 (model card) | `licenses/Apache-2.0.txt` |
+
+The voice samples in `voicecaptions/voices` are part of this project (MIT). VoxCPM2 made both voices from a description in
+words, and VoxCPM2 and ZONOS3-Mini then said a sentence in each language. No recording of a person was used.
+The ready-made voices inside the ZONOS3-Mini files are never used.
+
+## The program that runs the translator and the AI voices
 
 The translator runs without its web interface. The upstream DLL still contains embedded web assets
 and third-party code with their own terms. Review those notices before redistributing any upstream

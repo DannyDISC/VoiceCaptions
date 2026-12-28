@@ -24,10 +24,10 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QMessageBox
 import onnxruntime  # after PySide6, which brings the Visual C++ files that it needs
 
-from . import __version__, pc
+from . import __version__, ai_voice, pc
 from .audio import AudioCapture, list_microphones, list_sources
-from .events import Caption, Reply, SoundEvent, Spoken, VoiceState
-from .languages import CAPTION_LANGUAGES
+from .events import AiVoiceState, Caption, Reply, SoundEvent, Spoken, VoiceState
+from .languages import CAPTION_LANGUAGES, WINDOWS_LANGUAGES
 from .live import LiveTranslation
 from .mic import Microphone
 from .settings import Settings
@@ -89,6 +89,7 @@ class Bridge(QObject):
     own_level = Signal(float)
     voice_state = Signal(object)   # VoiceState
     voice_news = Signal(object)    # Spoken
+    ai_voice = Signal(object)      # AiVoiceState
     spoken = Signal(str)           # a finished sentence of the person who uses this program
 
 
@@ -287,6 +288,7 @@ class Controller:
         self._xsoverlay: XSOverlayNotifier | None = None
         self._vr: VrPanel | None = None
         self._voice: TypedVoice | None = None
+        self._voice_downloads: dict[str, threading.Event] = {}
         self._said: deque[tuple[str, str]] = deque(maxlen=20)  # spoken words and their language
 
         # Typed replies come from the window, their answers from the translator and the time limit from a
@@ -330,6 +332,7 @@ class Controller:
         self._run(self._start_xsoverlay)
         self._run(self._start_vr)
         self._run(self._start_voice)
+        self._run(self._look_ai_voices)
         self._run(self._start_sounds)
         self._run(self._start_speech)
         self._run(self._start_audio)
@@ -496,6 +499,8 @@ class Controller:
         self._jobs.submit(guarded)
 
     def _stop_all(self) -> None:
+        for stop in list(self._voice_downloads.values()):
+            stop.set()
         for name in ("_microphone", "_capture", "_pipeline", "_engine", "_translator", "_detector", "_chatbox", "_xsoverlay", "_vr", "_voice"):
             self._stop_part(name)
 
@@ -535,7 +540,8 @@ class Controller:
     def _start_voice(self) -> None:
         self._stop_part("_voice")
         if self.settings.voice and self.settings.vrchat:
-            self._voice = TypedVoice(self.settings, self.bridge.voice_state.emit, self._tell_voice)
+            self._voice = TypedVoice(self.settings, self.bridge.voice_state.emit, self._tell_voice,
+                                     self.root, self._hear_voice, self.settings.safe_graphics or self._safe)
         else:
             self.bridge.voice_state.emit(VoiceState())
 
@@ -564,6 +570,53 @@ class Controller:
         """The person perhaps added a voice or a virtual microphone."""
         if voice := self._voice:
             voice.look()
+
+    def _hear_voice(self, sound: np.ndarray, rate: int, code: str) -> str | None:
+        """The speech AI writes down what an AI voice said, so that wrong words never leave this PC."""
+        engine = self._engine
+        if engine is None or not engine.ready or code not in LANGUAGES:
+            return None
+        if engine.fast and code not in WINDOWS_LANGUAGES and code != "no":
+            return None     # the small AI knows these languages too badly to judge
+        result = engine.translate(ai_voice.resample(sound, rate), code, detect=False, timestamps=False, english=False)
+        return result.text if result else None
+
+    def _look_ai_voices(self) -> None:
+        for key in ai_voice.MODELS:
+            if key not in self._voice_downloads:
+                self.bridge.ai_voice.emit(AiVoiceState(key, "ready" if ai_voice.installed(self.root, key) else "missing"))
+
+    def ai_voice_files(self, key: str, action: str) -> None:
+        """The person pressed a button of this AI voice: "download", "stop" or "remove"."""
+        if action == "stop":
+            if stop := self._voice_downloads.get(key):
+                stop.set()
+        elif action == "remove" and key not in self._voice_downloads:
+            self._run(lambda: self._remove_ai_voice(key))
+        elif action == "download" and key not in self._voice_downloads:
+            stop = self._voice_downloads[key] = threading.Event()
+            threading.Thread(target=self._download_ai_voice, args=(key, stop), name="voice-download", daemon=True).start()
+
+    def _download_ai_voice(self, key: str, stop: threading.Event) -> None:
+        def status(state: str, message: str) -> None:
+            if not self._closing and state != "ready":
+                self.bridge.ai_voice.emit(AiVoiceState(key, {"checking": "downloading"}.get(state, state), message))
+        try:
+            ai_voice.download(self.root, key, status, stop)
+        finally:
+            del self._voice_downloads[key]
+        if not self._closing and ai_voice.installed(self.root, key):
+            self.bridge.ai_voice.emit(AiVoiceState(key, "ready"))
+            self.look_voice()
+
+    def _remove_ai_voice(self, key: str) -> None:
+        self._stop_part("_voice")       # Windows locks the files of a program that runs
+        try:
+            ai_voice.remove(self.root, key)
+        except OSError as error:
+            log.warning("could not delete the files of an AI voice: %s", type(error).__name__)
+        self._look_ai_voices()
+        self._start_voice()
 
     def test_voice(self) -> None:
         if voice := self._voice:
@@ -1138,6 +1191,8 @@ class Controller:
                 self.bridge.reply.emit(reply.news)
 
     def typing(self, on: bool, by: str = "keys") -> None:
+        if on and (voice := self._voice):
+            voice.typing()
         (self._typing.add if on else self._typing.discard)(by)
         if self._chatbox is not None:
             self._chatbox.typing(bool(self._typing))
@@ -1276,6 +1331,8 @@ def main(root: Path) -> int:
     window.vr_test.connect(controller.test_vr)
     window.voice_look.connect(controller.look_voice)
     window.voice_test.connect(controller.test_voice)
+    window.ai_voice.connect(controller.ai_voice_files)
+    bridge.ai_voice.connect(window.show_ai_voice)
     window.open_link.connect(lambda link: QDesktopServices.openUrl(QUrl(link)))
     rest = QTimer(window, interval=REST_AFTER, singleShot=True)
     rest.timeout.connect(controller.rest)

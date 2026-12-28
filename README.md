@@ -5,7 +5,7 @@ It works with VRChat, Discord, YouTube, games and other programs. Captions can h
 You can type or speak replies for VRChat, also in up to three other languages at once.
 The speech AI and the translator run on your own PC. Sound and captions stay there. Only your own replies go to VRChat, and captions when you turn that on.
 
-> **This is a dev version (1.7.0-dev), not a finished program.** Until now it ran on only two PCs: one with
+> **This is a dev version (1.8.0-dev), not a finished program.** Until now it ran on only two PCs: one with
 > AMD Radeon RX 7900 XT, AMD Ryzen 7 7800X3D and Windows 11, and the PC of a tester with **NVIDIA GeForce RTX 4090** and a modern
 > **Intel** processor. Others should work, but **nobody has tested them yet**.
 > If you try it, please [tell us how it went](#help-to-test).
@@ -18,7 +18,7 @@ The speech AI and the translator run on your own PC. Sound and captions stay the
 |---|---|
 | Windows | Windows 11, 64-bit |
 | Graphics card | A card with Vulkan and a new driver. **NVIDIA** GeForce RTX 30, 40 and 50 (newer ones probably too), **AMD** Radeon RX, **Intel** Arc. Tested until now: RX 7900 XT and RTX 4090. |
-| Graphics memory | 1 GB free for the **Fast** AI, 4 GB free for the **Best** AI. Other languages than English need about 1.7 GB more. In VR, use **Fast** if the card has 8 GB or less. |
+| Graphics memory | 1 GB free for the **Fast** AI, 2 GB free for the **Best** AI. Other languages than English need about 1.7 GB more, and the fast AI voice 3.6 GB more. In VR, use **Fast** if the card has 8 GB or less. |
 | Processor | **Every AMD Ryzen. Intel Core from 2013 or newer, and Core Ultra.** Some old or cheap ones (many Pentium and Celeron) cannot run it. The program tells you. |
 
 The program chooses the fastest graphics card and the AI size by itself. Graphics chips inside the processor may work, but
@@ -145,7 +145,17 @@ the AI is unloaded, and **Resume** loads it again, which takes some seconds.
 
 ## Computer voice
 
-Windows can say your typed words, so people in VRChat **hear** you. This helps with people who do not read the chatbox.
+A computer voice can say your typed words, so people in VRChat **hear** you. This helps with people who do not read the
+chatbox. You choose the voice:
+
+| Voice | Languages | Download | Needs |
+|---|---|---|---|
+| **Windows** | About 35, each one is added in Windows | No, or small | Nothing. It can sound like a robot |
+| **Fast AI voice** | 41 | 2.0 GB | 3.6 GB of free graphics memory, or only the processor |
+| **Big AI voice** | 27 | 3.6 GB | 7.8 GB of free graphics memory, so a card with 24 GB in VR |
+
+The AI voices sound more natural. To get one, turn on the computer voice and press **Download** in the same place. Each has
+a man (Milo) and a woman (Mia). They work on your PC, without the internet, and your words are not sent anywhere.
 
 1. **A virtual microphone.** VRChat needs one to hear the voice. Get [VB-CABLE](https://vb-audio.com/Cable/) from VB-Audio.
    It is free donationware from another maker and not part of Voice Captions. Unzip it, run the setup as administrator, and
@@ -156,7 +166,7 @@ Windows can say your typed words, so people in VRChat **hear** you. This helps w
    set the activation threshold very low. Do not forget to unmute.
 4. Press **Say a test**. The voice says "1, 2, 3, 4, 5". Ask a friend if they hear it.
 
-- **More languages:** press **Add a voice**, then **Add voices** in Windows. Windows has voices for about 35 languages.
+- **More Windows voices:** press **Windows voices**, then **Add voices** in Windows. A new voice can take 5 minutes.
   With **Translate my replies**, the voice says the words in the first language that you chose.
 - When there is no voice for a language, only your text is sent, and the program says so. Tell the program
   which language you type, or it reads your words with an English voice. If you speak instead of typing, choose
@@ -166,8 +176,12 @@ Windows can say your typed words, so people in VRChat **hear** you. This helps w
   another player heard you: they can be too far away, or have your voice turned down.
 - Your own voice does not come back to you in VRChat, so there is no caption for it.
 - VRChat then uses the virtual microphone and not your real one. To speak yourself, choose your real microphone again.
-- The voices are part of Windows and work on your PC. A hearing person found an English voice good. The other
-  languages were not checked yet.
+- An AI voice can say wrong words. So the speech AI listens first, before anything is played. When the words are wrong, the
+  voice tries again, and after that a Windows voice speaks. This check does not work while the speech AI is off.
+- The first words after a start take some seconds. After 15 minutes without words, the AI voice gives its memory back.
+- When a game needs the graphics memory, the fast AI voice moves to the processor. Then a sentence takes about 3 seconds.
+- The languages of the AI voices were checked by the speech AI. Few people have listened to them yet. Milo and Mia are not
+  real people: an AI made them from a description. Please do not say that an AI voice is a real person.
 
 ## Captions in VR
 
@@ -199,7 +213,7 @@ Pop-ups for captions have the second language only when it is ready in half a se
 
 **Pop up when captions stop** tells you in VR when captions do not work for more than 5 seconds, and when they work again.
 
-**If VR gets slow:** Settings > AI size > **Fast**. It uses about 1 GB of graphics memory, not 4 GB.
+**If VR gets slow:** Settings > AI size > **Fast**. It uses about 1 GB of graphics memory, not 2 GB.
 
 ## Updates
 
@@ -288,16 +302,18 @@ The code of Voice Captions is free for everyone: use it, change it and share it,
 The other parts have their own licences. All of them, with their sources, are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 This is an independent project. It is not made by, connected to or approved by VRChat, XSOverlay, Valve, Discord, OpenAI,
-Google, Microsoft, Tencent, NVIDIA, AMD or Intel. The code was written with the help of AI (Claude and ChatGPT).
+Google, Microsoft, Tencent, Zyphra, OpenBMB, NVIDIA, AMD or Intel. The code was written with the help of AI (Claude and ChatGPT).
 
 ## What it is made of
 
 | Part | Made by | Licence |
 |---|---|---|
-| Whisper large-v3 and medium (speech AI) | OpenAI, files from the whisper.cpp project | MIT |
+| Whisper large-v3 (q5_0) and medium (speech AI) | OpenAI, files from the whisper.cpp project | MIT |
 | whisper.cpp, between 1.8.3 and 1.8.4 (runs the AI on the graphics card) | ggml-org, built by the Lemonade project | MIT |
 | Optional Hy-MT3-1.8B Q4_K_M (translation) | Tencent | Apache 2.0 |
-| Optional llama.cpp b13368 (runs the translator) | ggml-org | MIT and third-party notices |
+| Optional ZONOS3-Mini Q8_0 (fast AI voice) | Zyphra, converted by ggml-org | Apache 2.0 |
+| Optional VoxCPM2 Q8_0 (big AI voice, and it made our voice samples) | OpenBMB, converted by ggml-org | Apache 2.0 |
+| Optional llama.cpp b13368 (runs the translator and the AI voices) | ggml-org | MIT and third-party notices |
 | ONNX Runtime (runs the two small AIs; its usage reports to Microsoft are turned off) | Microsoft | MIT |
 | YAMNet (sound labels) | Google, converted by audiomagic | Apache 2.0 |
 | Silero VAD (hears when someone talks) | Silero | MIT |
@@ -324,7 +340,7 @@ there is no such button. The program cannot run on that PC while Smart App Contr
 
 You need Python 3.12 from python.org.
 
-1. Double click **Download Files.bat**. It gets all parts (about 3.8 GB).
+1. Double click **Download Files.bat**. It gets all parts (about 1.8 GB).
 2. Run `py -3.12 tools/make_exe.py`. It makes **Voice Captions.exe** and the folder `python`.
    With a file name behind it, such as `VoiceCaptions.zip`, it also makes the zip for a release.
 

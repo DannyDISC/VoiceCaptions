@@ -140,7 +140,7 @@ def _release_candidate(file: Path) -> bool:
         return len(relative.parts) == 2 and (name in {"python.exe", "python312.zip", "python312._pth", "license.txt"}
                                              or file.suffix.lower() in {".pyd", ".dll"})
     if relative.parts[0] == "voicecaptions":
-        return file.suffix == ".py"
+        return file.suffix == ".py" or relative.parts[1] == "voices" and file.suffix in {".mp3", ".json"}
     if relative.parts[0] == "licenses":
         return file.suffix.lower() in {"", ".txt", ".md"}
     return not name.endswith(".zip")

@@ -69,12 +69,13 @@ class Reply:
 
 @dataclass(frozen=True)
 class Voice:
-    """A computer voice of Windows."""
+    """A computer voice of Windows, or one of an AI for one language."""
 
     id: str
     name: str      # "Hazel"
     language: str  # "en-GB"
     woman: bool
+    ai: str = ""   # "fast AI voice"; "" for Windows
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,16 @@ class VoiceState:
     voices: tuple[Voice, ...] = ()
     microphone: str = ""              # the one to choose in VRChat; "" when there is no virtual microphone
     problem: str = ""
+    ai: str = ""                      # what the chosen AI voice does now, a sentence for the person
+
+
+@dataclass(frozen=True)
+class AiVoiceState:
+    """The files of one AI voice, see AI_VOICES in languages.py."""
+
+    key: str                          # "zonos" or "vox"
+    state: str = "missing"            # "missing", "downloading", "ready" or "error"
+    message: str = ""
 
 
 @dataclass(frozen=True)

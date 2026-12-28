@@ -203,9 +203,9 @@ _offered: dict[Path, set[_File]] = {}
 _lock = threading.Lock()
 
 
-def _prepare(root: Path, status: _Status, stop: threading.Event, download: bool) -> bool:
-    _check(stop)
-    status("checking", "Checking the translator.")
+def runtime_missing(root: Path, stop: threading.Event) -> tuple[list[str], dict[Path, _File]]:
+    """The files of llama-server to unpack again, and the download that this needs. The translator and the AI voices
+    use the same program."""
     folder = runtime_dir(root)
     for name, digest in _VC.items():
         if _good(folder / name, digest, stop):
@@ -219,9 +219,21 @@ def _prepare(root: Path, status: _Status, stop: threading.Event, download: bool)
 
     archive = folder.parent / ZIP_NAME
     repair = [name for name, digest in _SERVER.items() if not _good(folder / name, digest, stop)]
-    needed = {}
-    if repair and not _available(archive, _ZIP, stop):
-        needed[archive] = _ZIP
+    return repair, {archive: _ZIP} if repair and not _available(archive, _ZIP, stop) else {}
+
+
+def unpack_runtime(root: Path, repair: list[str], stop: threading.Event) -> None:
+    folder = runtime_dir(root)
+    with zipfile.ZipFile(folder.parent / ZIP_NAME) as z:
+        for name in repair:
+            _check(stop)
+            _restore(folder / name, z.read(name), _SERVER[name], stop)
+
+
+def _prepare(root: Path, status: _Status, stop: threading.Event, download: bool) -> bool:
+    _check(stop)
+    status("checking", "Checking the translator.")
+    repair, needed = runtime_missing(root, stop)
     if not _available(model_path(root), _MODEL, stop):
         needed[model_path(root)] = _MODEL
 
@@ -236,10 +248,7 @@ def _prepare(root: Path, status: _Status, stop: threading.Event, download: bool)
         _download(path, item, status, stop)
     if repair:
         status("checking", "Setting up the translator.")
-        with zipfile.ZipFile(archive) as z:
-            for name in repair:
-                _check(stop)
-                _restore(folder / name, z.read(name), _SERVER[name], stop)
+        unpack_runtime(root, repair, stop)
     _check(stop)
     _offered.pop(root, None)
     return True

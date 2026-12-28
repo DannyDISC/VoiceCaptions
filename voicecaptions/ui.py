@@ -34,9 +34,9 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__
-from .events import Caption, Reply, SoundEvent, Source, Spoken, Voice, VoiceState
+from .events import AiVoiceState, Caption, Reply, SoundEvent, Source, Spoken, Voice, VoiceState
 from .languages import (
-    ARABIC_LETTERS, CAPTION_LANGUAGES, FINISHED_ONLY, WINDOWS_LANGUAGES, choose, voices_for,
+    AI_VOICES, ARABIC_LETTERS, CAPTION_LANGUAGES, FINISHED_ONLY, WINDOWS_LANGUAGES, choose, voices_for,
 )
 from .settings import CAPTION_CHOICES, REPLY_CHOICES, VR_LIMITS, Settings
 
@@ -1989,7 +1989,7 @@ class TextSize(QWidget):
 
 
 class VoicePage(SourcePage):
-    GROUPS = (("voice", "Voices for this language", "More voices: press Add a voice in Settings."),)
+    GROUPS = (("voice", "Voices for this language", "More voices: get an AI voice in Settings, or add a Windows voice."),)
 
     def __init__(self) -> None:
         super().__init__(lambda: self._voices, "Computer voice")
@@ -2002,8 +2002,40 @@ class VoicePage(SourcePage):
 
 
 def _voice_name(voice: Voice) -> str:
+    if voice.ai:
+        return f"{voice.name}, {'woman' if voice.woman else 'man'}, {voice.ai}"
     country = QLocale.territoryToString(QLocale(voice.language).territory())
     return f"{voice.name}, {'woman' if voice.woman else 'man'}, {country}"
+
+
+class AiVoiceBox(QWidget):
+    """One optional AI voice: what it is, what the download is, and one button."""
+
+    pressed = Signal(str, str)      # key, "download", "stop" or "remove"
+
+    def __init__(self, key: str) -> None:
+        super().__init__()
+        self._key, self._info, self._action = key, AI_VOICES[key], "download"
+        box = QVBoxLayout(self)
+        box.setContentsMargins(16, 8, 16, 8)
+        box.setSpacing(4)
+        self.title = _label(self._info.name[0].upper() + self._info.name[1:], "text", wrap=True)
+        self.about = _label(f"{self._info.about}\n{self._info.download}", "note", wrap=True)
+        self.state = _label("", "text", wrap=True)
+        self.button = _button("Download")
+        self.button.clicked.connect(lambda: self.pressed.emit(self._key, self._action))
+        for widget in (self.title, self.about, self.state):
+            box.addWidget(widget)
+        box.addWidget(self.button, 0, Qt.AlignmentFlag.AlignLeft)
+        self.show_state(AiVoiceState(key))
+
+    def show_state(self, state: AiVoiceState) -> None:
+        self._action, text = {"downloading": ("stop", "Stop the download"), "ready": ("remove", "Delete these files")}.get(
+            state.state, ("download", "Download"))
+        self.button.setText(text)
+        message = state.message or ("It is on this PC. Press Voice above to choose it." if state.state == "ready" else "")
+        self.state.setText(message)
+        self.state.setVisible(bool(message))
 
 
 class SettingsPage(Page):
@@ -2011,6 +2043,7 @@ class SettingsPage(Page):
     vr_test = Signal()
     voice_look = Signal()
     voice_test = Signal()
+    ai_voice = Signal(str, str)     # key, "download", "stop" or "remove"
     open_link = Signal(str)
     open_voices = Signal()
     open_typed_language = Signal()
@@ -2065,7 +2098,7 @@ class SettingsPage(Page):
         self.translator.hide()
 
         box = self.card("AI size")
-        self.models = {"best": Row("choice", "Best", "The most correct words. Uses 4 GB of graphics memory."),
+        self.models = {"best": Row("choice", "Best", "The most correct words. Uses 2 GB of graphics memory."),
                        "fast": Row("choice", "Fast", "Use this when VR is slow. Uses 1 GB.")}
         for model, row in self.models.items():
             row.setChecked(settings.model == model)
@@ -2107,7 +2140,7 @@ class SettingsPage(Page):
         self._switch(box, "vrchat_captions", "Also send finished captions", self.PUBLIC, warning=True)
         self._switch(box, "vrchat_sounds", "Also send sound labels", self.PUBLIC, warning=True)
 
-        box = self.card("Computer voice", "Windows says your typed words, so people hear you in VRChat.")
+        box = self.card("Computer voice", "A computer voice says your typed words, so people hear you in VRChat.")
         self._switch(box, "voice", "Say my words with a computer voice", warning=True)
         self.voice_text = _label("", "text", wrap=True)
         self.voice_text.setContentsMargins(16, 4, 16, 8)
@@ -2118,15 +2151,16 @@ class SettingsPage(Page):
         self.voice = Row("link", "Voice")
         self.voice.clicked.connect(self.open_voices)
         box.addWidget(self.voice)
+        self._switch(box, "voice_slow", "Speak slower", "Only for the fast AI voice")
         self.voice_buttons = QWidget()
         grid = QGridLayout(self.voice_buttons)
         grid.setContentsMargins(16, 4, 16, 8)
         self.voice_cable, self.voice_add, self.voice_again, self.voice_try = (
-            _button(text) for text in ("Get VB-CABLE", "Add a voice", "Look again", "Say a test"))
-        for number, (button, press) in enumerate((
-                (self.voice_cable, lambda: self.open_link.emit("https://vb-audio.com/Cable/")),
+            _button(text) for text in ("Get VB-CABLE", "Windows voices", "Look again", "Say a test"))
+        for number, (button, press) in enumerate((      # the last one can be hidden
+                (self.voice_try, self._try_voice), (self.voice_again, self.voice_look.emit),
                 (self.voice_add, lambda: self.open_link.emit("ms-settings:speech")),
-                (self.voice_again, self.voice_look.emit), (self.voice_try, self._try_voice))):
+                (self.voice_cable, lambda: self.open_link.emit("https://vb-audio.com/Cable/")))):
             button.clicked.connect(lambda _=False, press=press: press())
             grid.addWidget(button, number // 2, number % 2)
         grid.setColumnStretch(2, 1)
@@ -2134,6 +2168,10 @@ class SettingsPage(Page):
         self.voice_answer = _label("", "text", wrap=True)
         self.voice_answer.setContentsMargins(16, 0, 16, 8)
         box.addWidget(self.voice_answer)
+        self.ai_voices = {key: AiVoiceBox(key) for key in AI_VOICES}
+        for part in self.ai_voices.values():
+            part.pressed.connect(self.ai_voice)
+            box.addWidget(part)
         self.voice_state = VoiceState()
 
         box = self.card("Sound labels")
@@ -2340,8 +2378,9 @@ class SettingsPage(Page):
         self.switches["voice"].setEnabled(s.vrchat)
         self.switches["voice"].set_note("Everyone near you can hear it." if s.vrchat else
                                         "First turn on: Type replies to VRChat")
-        for widget in (self.voice_text, self.typed_language, self.voice, self.voice_buttons):
+        for widget in (self.voice_text, self.typed_language, self.voice, self.voice_buttons, *self.ai_voices.values()):
             widget.setVisible(on)
+        self.switches["voice_slow"].setVisible(False)
         self.voice_answer.setVisible(on and bool(self.voice_answer.text()))
         if not on:
             self.voice_answer.setText("")
@@ -2362,14 +2401,20 @@ class SettingsPage(Page):
                 if "Steam" in state.microphone:
                     lines.append("This one came with Steam. If people cannot hear the voice well, press Get VB-CABLE.")
             if not voice:
-                lines.append(f"There is no {language} voice yet. Press Add a voice, then Add voices, and choose {language}. "
-                             "Windows downloads it." if code in WINDOWS_LANGUAGES else
-                             f"Windows has no voice for {language}. Only your text is sent.")
+                more = [f"Press Windows voices, then Add voices, and choose {language}. Windows downloads it. "
+                        "This can take 5 minutes."] if code in WINDOWS_LANGUAGES else []
+                if any(code in info.languages for info in AI_VOICES.values()):
+                    more.append("Or download an AI voice below." if more else "Download an AI voice below.")
+                lines.append(f"There is no {language} voice yet. {' '.join(more)}" if more else
+                             f"No voice speaks {language}. Only your text is sent.")
+            if state.ai:
+                lines.append(state.ai)
         self.voice_text.setText("\n\n".join(lines))
         self.typed_language.set_note(CAPTION_LANGUAGES[s.voice_language] + (
             ". Used only when a translation does not work" if s.replies_translated() else ""))
         self.voice.set_note(f"{language}: {_voice_name(voice)}" if voice else f"{language}: no voice")
         self.voice.setEnabled(len(voices_for(code, state.voices)) > 1)
+        self.switches["voice_slow"].setVisible(bool(voice and voice.ai == AI_VOICES["zonos"].name))
         self.voice_try.setEnabled(bool(voice and state.microphone and not state.problem))
         self.voice_cable.setVisible("VB-Audio" not in state.microphone)
 
@@ -2429,6 +2474,7 @@ class CaptionWindow(QWidget):
     vr_test = Signal()
     voice_look = Signal()
     voice_test = Signal()
+    ai_voice = Signal(str, str)     # key, "download", "stop" or "remove"
     open_link = Signal(str)      # a web page or a page of the Windows settings
     closing = Signal()
     update_check = Signal()
@@ -2509,7 +2555,8 @@ class CaptionWindow(QWidget):
             CAPTION_LANGUAGES, "The language that I type", first="en", note="")
         for code, row in self.typed_language_page.rows.items():
             if code not in WINDOWS_LANGUAGES:
-                row.set_note("Windows has no voice for it")
+                row.set_note("Only an AI voice speaks it" if any(code in info.languages for info in AI_VOICES.values())
+                             else "No voice speaks it")
         self.voice_page = VoicePage()
         self.caption_language_pages = {
             name: LanguagePage(CAPTION_LANGUAGES, title, first="en", note="No extra files needed")
@@ -2545,6 +2592,7 @@ class CaptionWindow(QWidget):
         self.settings_page.vr_test.connect(self.vr_test)
         self.settings_page.voice_look.connect(self.voice_look)
         self.settings_page.voice_test.connect(self.voice_test)
+        self.settings_page.ai_voice.connect(self.ai_voice)
         self.settings_page.open_link.connect(self.open_link)
         self.settings_page.open_voices.connect(self._open_voices)
         self.settings_page.open_typed_language.connect(self._open_typed_language)
@@ -2812,6 +2860,9 @@ class CaptionWindow(QWidget):
             self.view.show_voice_news(news)
         else:
             self.settings_page.show_voice_answer(news.text)
+
+    def show_ai_voice(self, state: AiVoiceState) -> None:
+        self.settings_page.ai_voices[state.key].show_state(state)
 
     def _open_voices(self) -> None:
         page, voice = self.settings_page, self.settings_page.current_voice()

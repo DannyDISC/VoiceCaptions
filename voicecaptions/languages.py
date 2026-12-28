@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import NamedTuple, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .events import Voice
@@ -43,6 +43,27 @@ FINISHED_ONLY = frozenset("mn lo km or my".split())
 WINDOWS_LANGUAGES = frozenset(
     "ar bg ca zh zh-TR yue hr cs da nl en fi fr de el he hi hu id it ja ko ms nb pl pt ro ru sk sl es sv ta th tr vi"
     .split())
+
+class AiVoiceInfo(NamedTuple):
+    name: str               # in the list of voices
+    about: str
+    download: str           # shown before the button is pressed
+    languages: tuple[str, ...]
+
+
+# Our tests with the speech AI heard the right words in these languages. The AIs know a few more.
+AI_VOICES = {
+    "zonos": AiVoiceInfo(
+        "fast AI voice", "Natural and fast, 41 languages. Uses 3.6 GB of graphics memory, or only the processor when "
+        "there is not enough. Then it needs a few seconds.",
+        "2.0 GB · ZONOS3-Mini by Zyphra, from Hugging Face · Apache 2.0",
+        tuple("""en fr es de it pt nl el sv da nb fi pl cs sk hu ro bg ru uk tr ar he ka zh ja ko vi id ms th tl hi
+        bn ta te mr gu kn pa ur""".split())),
+    "vox": AiVoiceInfo(
+        "big AI voice", "For graphics cards with 24 GB or more. Natural, 27 languages. Uses 7.8 GB of graphics memory.",
+        "3.6 GB · VoxCPM2 by OpenBMB, from Hugging Face · Apache 2.0",
+        tuple("""en ar zh da nl fi fr de el he hi id it ja ko ms nb pl pt ru es sw sv tl th tr vi""".split())),
+}
 _TAGS = {"zh": ("zh-CN", "zh-SG"), "zh-TR": ("zh-TW", "zh-CN"), "yue": ("zh-HK",)}   # the others are the same
 
 
