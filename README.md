@@ -220,6 +220,7 @@ What we measured on one PC with an AMD RX 7900 XT (smaller is better):
 - You need only the normal driver of your graphics card. ROCm or the CUDA Toolkit on your PC is not needed and is not used.
 - ROCm needs about 0.5 GB more graphics memory for the fast AI voice, and about 1 GB less for the big one.
 - If the engine does not start, or fails two times, the program goes back to Vulkan by itself, and says so in Settings.
+  At the next start it tries your choice again. To end that, choose Vulkan.
 - Without the translator and the AI voices there are 31 MB more to download: the common part of all three engines.
 - **Delete these files** gives the space on the disk back.
 
@@ -316,7 +317,7 @@ Swear words are not hidden.
 | "The speech AI cannot start", or "The graphics card is too slow, or its driver hangs" | 1. Choose **Settings > AI size > Fast**. 2. Turn on **Safe graphics mode**. 3. Install the newest driver for your graphics card. 4. If nothing helps, please send a [test report](#help-to-test). |
 | "The Fast AI is used until you open the program again" | The graphics card was too full or too slow for the **Best** AI. Close games, then open the program again. |
 | Captions stop, repeat the same words, or make no sense | Turn on **Settings > AI size > Safe graphics mode**. |
-| "The graphics card had a problem", or SteamVR or the game stops while Voice Captions runs | Windows had to restart the graphics card. The program now uses the safe graphics mode until you close it. 1. Turn on **Settings > AI size > Safe graphics mode**, so that it is always on. 2. If it comes again, choose **AI size > Fast**. 3. Please send a [test report](https://github.com/DannyDISC/VoiceCaptions/issues/new?template=test-report.yml). |
+| "The graphics card had a problem", or SteamVR or the game stops while Voice Captions runs | Windows had to restart the graphics card. The program now uses the safe graphics mode until you close it. 1. Turn on **Settings > AI size > Safe graphics mode**, so that it is always on. 2. If it comes again, choose **AI size > Fast**. 3. Please send a [test report](https://github.com/DannyDISC/VoiceCaptions/issues/new?template=test-report.yml). Did you choose ROCm or CUDA? Then first choose **Settings > Graphics engine > Vulkan**. |
 | "There is not enough graphics memory" | Close other games and programs, or choose **Settings > AI size > Fast**. |
 | A laptop uses the slow graphics chip | **Windows Settings > System > Display > Graphics**: add `whisper-server.exe` (in the folder `engine\bin\Release`) and choose **High performance**. Then close Voice Captions and open it again. |
 | VRChat does not show my text | Turn on OSC in VRChat (see above). |
