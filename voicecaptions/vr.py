@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .events import Caption, SoundEvent
 from .settings import Settings
+from .words import tr
 
 log = logging.getLogger("voicecaptions.vr")
 
@@ -26,6 +27,7 @@ WORKS_AGAIN = 5.0
 AGAIN = 6.0             # seconds until the process starts again. SteamVR needs a moment to close
 SEND_EVERY = 0.08
 PIN_AFTER = 5           # seconds to look at the right place
+LOOK = "Look at the place where you want the captions."    # while the panel gets its place in the room
 TEST = [["This is how captions look here.", "done"], ["Words that can still change are dim.", "live"]]
 
 
@@ -82,7 +84,7 @@ class VrPanel:
     def sound(self, event: SoundEvent) -> None:
         with self._changed:
             self._lines.pop(("sound", event.key), None)      # a long laugh must not push the words away
-            self._add(("sound", event.key), [[f"{event.emoji} {event.label}", "sound"]])
+            self._add(("sound", event.key), [[f"{event.emoji} {tr(event.label)}", "sound"]])
             self._changed.notify()
 
     def _add(self, key: object, lines: list) -> None:
@@ -95,7 +97,7 @@ class VrPanel:
         with self._changed:
             self._trouble = stopped
             if not stopped:
-                self._lines = {"trouble": [["Captions work again.", "done"]]}
+                self._lines = {"trouble": [[tr("Captions work again."), "done"]]}
                 self._until = time.monotonic() + WORKS_AGAIN
             self._changed.notify()
 
@@ -112,7 +114,7 @@ class VrPanel:
 
     def test(self) -> None:
         with self._changed:
-            self._lines = {"test": TEST}
+            self._lines = {"test": [[tr(text), kind] for text, kind in TEST]}
             self._until = time.monotonic() + QUIET
             self._changed.notify()
 
@@ -124,7 +126,7 @@ class VrPanel:
         with self._changed:
             self._pin = True
             if not self._lines:
-                self._lines = {"test": TEST}    # else nobody sees where it is
+                self._lines = {"test": [[tr(text), kind] for text, kind in TEST]}    # else nobody sees where it is
             self._until = time.monotonic() + PIN_AFTER + QUIET
             self._changed.notify()
 
@@ -134,8 +136,8 @@ class VrPanel:
             self._lines.clear()
         lines = [line for entry in self._lines.values() for line in entry]
         if self._trouble:
-            lines.append(["Captions stopped. Trying again.", "trouble"])
-        return self._look | {"matrix": self._matrix, "lines": lines}
+            lines.append([tr("Captions stopped. Trying again."), "trouble"])
+        return self._look | {"matrix": self._matrix, "lines": lines, "look": tr(LOOK)}
 
     # The process
 

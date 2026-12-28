@@ -364,7 +364,7 @@ class Server:
         self._retry = retry
         self._panel: Panel | None = None
         self._painter = None                            # Qt is only loaded when SteamVR is there
-        self._wanted: dict = {"lines": [], "place": "face", "width": 0.9, "distance": 1.2, "drop": 0.35, "alpha": 1.0,
+        self._wanted: dict = {"lines": [], "look": "", "place": "face", "width": 0.9, "distance": 1.2, "drop": 0.35, "alpha": 1.0,
                               "matrix": None}
         self._moved = self._changed = True
         self._pin_for: float | None = None              # seconds. They begin when the panel is there
@@ -478,7 +478,7 @@ class Server:
 
     def _lines(self) -> list:
         if self._pin_for is not None:
-            return [["Look at the place where you want the captions.", "done"], [str(self._counted), "second"]]
+            return [[self._wanted["look"], "done"], [str(self._counted), "second"]]
         return self._wanted["lines"]
 
 

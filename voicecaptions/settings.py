@@ -33,6 +33,8 @@ VR_LIMITS = {"vr_size": (40, 250), "vr_distance": (50, 400), "vr_height": (-100,
 
 @dataclass
 class Settings:
+    program_language: str = "auto"   # of the buttons and messages, a code of words.PROGRAM_LANGUAGES or "auto": of Windows
+
     # Listening
     captions: bool = True          # hear other people. Off: for a person who only speaks or types, saves memory
     source: str = "default"        # a Source.id

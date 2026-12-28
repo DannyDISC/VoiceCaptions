@@ -5,7 +5,7 @@ It works with VRChat, Discord, YouTube, games and other programs. Captions can h
 You can type or speak replies for VRChat, also in up to three other languages at once.
 The speech AI and the translator run on your own PC. Sound and captions stay there. Only your own replies go to VRChat, and captions when you turn that on.
 
-> **This is a dev version (1.13.0-dev), not a finished program.** Until now it ran on only two PCs: one with
+> **This is a dev version (1.14.0-dev), not a finished program.** Until now it ran on only two PCs: one with
 > AMD Radeon RX 7900 XT, AMD Ryzen 7 7800X3D and Windows 11, and the PC of a tester with **NVIDIA GeForce RTX 4090** and a modern
 > **Intel** processor. Others should work, but **nobody has tested them yet**.
 > If you try it, please [tell us how it went](#help-to-test).
@@ -35,6 +35,16 @@ To have it in another place too, make a shortcut to it.
 
 If the bars do not move, no sound is coming in. Check that your PC is not muted, or choose another
 sound in **Settings > What to listen to**.
+
+## The program in your language
+
+The buttons, settings and messages can be in English, German, Spanish, French, Portuguese (Brazil), Russian, Japanese, Korean
+or Chinese (simplified). At first the program uses the language of Windows. To change it, open **Settings** and press the first
+row, with the globe: 🌐 **Language of the program**. This is only for the program. The language of the captions is a choice of its
+own, see below.
+
+An AI made these translations, and **nobody who speaks the languages has checked them yet**. If you see a mistake, please tell us:
+**Issues > New issue**. This text, the message boxes when the program cannot start, and the problem logs are only in English.
 
 ## Choose a caption language
 

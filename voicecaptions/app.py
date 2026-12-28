@@ -25,7 +25,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QMessageBox
 import onnxruntime  # after PySide6, which brings the Visual C++ files that it needs
 
-from . import __version__, ai_voice, engines, found_voice, pc, problem_log, translation_files
+from . import __version__, ai_voice, engines, found_voice, pc, problem_log, translation_files, words as program_words
 from .audio import AudioCapture, list_microphones, list_sources
 from .events import AiVoiceState, Caption, FoundVoice, FoundVoices, Reply, SoundEvent, Spoken, VoiceState
 from .languages import CAPTION_LANGUAGES, LIVE_CHAT, WINDOWS_LANGUAGES, code_of, ready_phrase
@@ -41,6 +41,7 @@ from .updater import Updater, UpdateStatus, mark_started
 from .vrchat import VRChatChatbox, compose, is_listening
 from .voice import TypedVoice
 from .vr import VrPanel
+from .words import tr
 from .xsoverlay import XSOverlayNotifier
 
 log = logging.getLogger("voicecaptions.app")
@@ -910,7 +911,7 @@ class Controller:
         if (vr := self._vr) and not self._closing:
             vr.trouble(stopped)
         if free and xsoverlay is not None and self.settings.xs_trouble and not self._closing:
-            xsoverlay.notify("Voice Captions", "Captions stopped. Trying again." if stopped else "Captions work again.", 5.0)
+            xsoverlay.notify("Voice Captions", tr("Captions stopped. Trying again." if stopped else "Captions work again."), 5.0)
 
     def _on_busy(self, busy: bool) -> None:
         self.bridge.status.emit("live", "waiting" if busy else "ok", "")
@@ -1109,7 +1110,7 @@ class Controller:
         chatbox, xsoverlay = self._chatbox, self._xsoverlay
         if output == "xsoverlay":
             if xsoverlay is not None:
-                xsoverlay.caption(line.caption.language or "Someone", line.bare(line.main()),
+                xsoverlay.caption(tr(line.caption.language or "Someone"), line.bare(line.main()),
                                   *filter(None, [line.second()]))
             return False
         words = line.public()
@@ -1162,7 +1163,7 @@ class Controller:
             chatbox.caption(text, spoken=False)
             self._check_vrchat()
         if xsoverlay is not None and s.xs_sounds and self._xs_free():
-            xsoverlay.notify(text, "", 2.0)
+            xsoverlay.notify(f"{event.emoji} {tr(event.label)}", "", 2.0)
 
     def _check_vrchat(self) -> None:
         """Tell the person when VRChat does not get the captions, but not at every sentence."""
@@ -1452,7 +1453,8 @@ def main(root: Path) -> int:
     app.setApplicationName("Voice Captions")
 
     if not is_only_copy(root):
-        QMessageBox.information(None, "Voice Captions", "Voice Captions is already open.")
+        program_words.choose(Settings.load(root / "settings.json").program_language)
+        QMessageBox.information(None, "Voice Captions", tr("Voice Captions is already open."))
         return 0
 
     set_up_log(root)
@@ -1474,6 +1476,7 @@ def main(root: Path) -> int:
         settings.model = pc.suggested_model()
 
     log.info("choices: %s", choices(settings))
+    program_words.choose(settings.program_language)
     controller = Controller(root, settings, bridge)
     window = CaptionWindow(settings, LANGUAGES, CATEGORIES, list_sources, list_microphones)
     updater = Updater(root, __version__, bridge.update.emit)

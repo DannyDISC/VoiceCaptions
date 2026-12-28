@@ -375,7 +375,7 @@ class WindowTest(test_ui.WindowCase):
         window = self.make()
         page = window.settings_page
         self.assertIn(CABLE.record.label, page.voice_text.text())
-        self.assertEqual(page.voice.note, "English: George, man, United Kingdom")
+        self.assertEqual(page.voice.note, "English: \u2068George\u2069, man, United Kingdom")
         self.assertTrue(page.voice_cable.isHidden())
         self.assertTrue(page.voice_try.isEnabled())
         window.show_voice_state(VoiceState("ok", tuple(VOICES), ""))

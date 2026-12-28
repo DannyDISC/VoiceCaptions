@@ -429,7 +429,7 @@ class WindowTest(test_ui.WindowCase):
         page = window.settings_page
         milo = ai_voice.Voice("zonos:man:en", "Milo", "en", False, "fast AI voice")
         window.show_voice_state(VoiceState("ok", (milo, *test_voice.VOICES), "Cable", "", "The AI voice is ready."))
-        self.assertEqual(page.voice.note, "English: Milo, man, fast AI voice")
+        self.assertEqual(page.voice.note, "English: \u2068Milo\u2069, man, fast AI voice")
         self.assertIn("The AI voice is ready.", page.voice_text.text())
         self.assertFalse(page.switches["voice_slow"].isHidden())
         window._change("voices", ["g"])

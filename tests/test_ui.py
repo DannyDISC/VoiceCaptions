@@ -1959,7 +1959,7 @@ class Window(WindowCase):
         source = (ROOT / "voicecaptions" / "ui.py").read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r"^from (PySide6\.\w+|\.\w+) import", source, re.M)),
                          {"PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", ".events", ".languages",
-                          ".settings"})
+                          ".settings", ".worded", ".words"})
         self.assertIn("if TYPE_CHECKING:\n    from .updater import", source.replace("\r\n", "\n"))
 
 

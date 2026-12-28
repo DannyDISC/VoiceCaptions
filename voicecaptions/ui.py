@@ -26,14 +26,14 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtCore import QEvent, QLocale, QMargins, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QCloseEvent, QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QKeyEvent, QMouseEvent, QPainter,
-    QPaintEvent, QPalette, QPen, QPixmap, QResizeEvent, QTextLayout, QTextOption,
+    QPaintEvent, QPalette, QPen, QPixmap, QResizeEvent, QShowEvent, QTextLayout, QTextOption,
 )
 from PySide6.QtWidgets import (
-    QAbstractButton, QAbstractScrollArea, QBoxLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+    QAbstractButton, QAbstractScrollArea, QBoxLayout, QFrame, QGridLayout, QHBoxLayout, QLayout, QLayoutItem, QProgressBar,
+    QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from . import __version__
+from . import __version__, words as program_words
 from .events import (
     AiVoiceState, Caption, FoundVoice, FoundVoices, LogNews, Reply, SoundEvent, Source, Spoken, Voice, VoiceState,
 )
@@ -44,6 +44,8 @@ from .languages import (
 from .settings import (
     CAPTION_CHOICES, MAX_PHRASES, PHRASE_LETTERS, REPLY_CHOICES, VR_LIMITS, Settings, tidy_phrases,
 )
+from .worded import QLabel, QLineEdit, QPlainTextEdit, QPushButton, Worded
+from .words import FONTS, PROGRAM_LANGUAGES, Raw, own, tr
 
 if TYPE_CHECKING:
     from .updater import UpdateStatus
@@ -51,12 +53,14 @@ if TYPE_CHECKING:
 log = logging.getLogger("voicecaptions.ui")
 
 TITLE = "Voice Captions"
+SPEECH_NOTES = ("(some words were missed)", "(speech not clear)")   # MISSED and UNCLEAR in speech.py
 CHAT_LIMIT = 144      # characters in one VRChat chatbox message
 REPLY_LIMIT = 1000    # longest reply we send, in several messages
 MAX_LINES = 300       # captions kept in memory
 SAME_SOUND = 10.0     # seconds in which the same sound again only counts up
 STALE = 20.0          # seconds after which live text that never became final stops looking live
 SAME_START = 5.0      # captions with one id but starts further apart than this are different sentences
+SMALLEST = 400        # width of the smallest window
 TARGET = 48           # smallest height of anything to click
 COMING = "…"          # stands in the place of the second language until it is there
 MIN_FONT, MAX_FONT = 14, 72
@@ -144,7 +148,7 @@ UpdatePanel QLabel {{ font-size: 17px; font-weight: 600; }}
 
 def _font(pixels: float, weight: QFont.Weight = QFont.Weight.DemiBold, families: Sequence[str] = FONT) -> QFont:
     font = QFont()
-    font.setFamilies(list(families))
+    font.setFamilies([*families, *FONTS.get(program_words.current(), ())])
     font.setPixelSize(max(1, round(pixels)))
     font.setWeight(weight)
     return font
@@ -245,6 +249,68 @@ def _set_button_icon(button: QPushButton, icon: str) -> None:
     button.setIconSize(QSize(20 + space, 20))
 
 
+class Buttons(QLayout):
+    """Buttons beside each other, in more rows when the window is narrow or the words are long."""
+
+    GAP = 8
+
+    def __init__(self, *buttons: QWidget, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._items: list[QLayoutItem] = []
+        self.setContentsMargins(16, 4, 16, 8)
+        for button in buttons:
+            self.addWidget(button)
+
+    def addItem(self, item: QLayoutItem) -> None:
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int) -> QLayoutItem | None:
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int) -> QLayoutItem | None:
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self) -> Qt.Orientation:
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._place(QRect(0, 0, width, 0), move=False)
+
+    def setGeometry(self, place: QRect) -> None:
+        super().setGeometry(place)
+        self._place(place, move=True)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        sizes = [item.sizeHint() for item in self._items if not item.isEmpty()]
+        edge = self.contentsMargins()
+        return QSize(max((size.width() for size in sizes), default=0) + edge.left() + edge.right(),
+                     max((size.height() for size in sizes), default=0) + edge.top() + edge.bottom())
+
+    def _place(self, place: QRect, move: bool) -> int:
+        """Put the buttons there, or only say how high they are together."""
+        room = place.marginsRemoved(self.contentsMargins())
+        x, y, high = room.left(), room.top(), 0
+        for item in self._items:
+            if item.isEmpty():      # hidden
+                continue
+            size = item.sizeHint()
+            if x > room.left() and x + size.width() > room.left() + room.width():
+                x, y, high = room.left(), y + high + self.GAP, 0
+            if move:
+                item.setGeometry(QRect(QPoint(x, y), size))
+            x, high = x + size.width() + self.GAP, max(high, size.height())
+        return y + high - place.top() + self.contentsMargins().bottom()
+
+
 def _label(text: str, name: str, wrap: bool = False) -> QLabel:
     label = QLabel(text)
     label.setTextFormat(Qt.TextFormat.PlainText)
@@ -308,7 +374,7 @@ class _Line:
         return f"{self.emoji} {self.text}{times}".strip()
 
 
-class CaptionView(QAbstractScrollArea):
+class CaptionView(Worded, QAbstractScrollArea):
     answer_in = Signal(str)  # code of a language
 
     """The list of captions, drawn by hand so that live text can change without flicker or jumps."""
@@ -382,6 +448,11 @@ class CaptionView(QAbstractScrollArea):
 
     def lines(self) -> list[str]:
         return [line.plain() for line in self._lines]
+
+    def reword(self) -> None:
+        super().reword()
+        self._place(self._lines, fresh=True)
+        self.viewport().update()
 
     def set_style(self, font_px: int, show_language: bool) -> None:
         if (font_px, show_language) != (self.font_px, self.show_language):
@@ -484,9 +555,9 @@ class CaptionView(QAbstractScrollArea):
         if reply.missing and reply.delivered and not (reply.failed and not reply.more):
             line.notes.append((f"{' and '.join(reply.missing)} did not work. The rest was sent.", "problem"))
         if typed not in map(bare, (sent, *reply.more)):  # one of the languages can be the person's own
-            line.notes.append((f"You typed: \u2068{_clean(reply.typed)}\u2069", "note"))
+            line.notes.append((f"You typed: {own(_clean(reply.typed))}", "note"))
         if reply.meaning:
-            line.notes.append((f"It means: \u2068{_clean(reply.meaning)}\u2069", "note"))
+            line.notes.append((f"It means: {own(_clean(reply.meaning))}", "note"))
         if reply.delivered and reply.parts > 1:
             line.notes.append((f"Sent in {reply.parts} parts", "note"))
         if line.voice:
@@ -569,7 +640,8 @@ class CaptionView(QAbstractScrollArea):
         margin = self.MARGIN if width > 500 else 16
         gutter = 0.0
         if self.show_language and width >= max(680, self.font_px * 24):
-            gutter = QFontMetrics(self._tag_font()).horizontalAdvance("Portuguese") + 44
+            tag = QFontMetrics(self._tag_font())
+            gutter = max(tag.horizontalAdvance(tr(words)) for words in ("Portuguese", "Partly sent", "Not sent")) + 44
         left = margin + gutter
         # Very long rows are hard to read, so wide windows keep some empty space on the right.
         return gutter, left, max(60.0, min(width - left - 6, self.font_px * 46))
@@ -587,10 +659,13 @@ class CaptionView(QAbstractScrollArea):
                     line.size -= 1
             line.height = QFontMetrics(_font(line.size)).height() + 14
             return
-        line.layout, height = self._lay_out(line.text, font, width)
+        words = line.text
+        for note in SPEECH_NOTES if line.kind == "speech" and not line.live else ():
+            words = words.replace(note, tr(note))
+        line.layout, height = self._lay_out(words, font, width)
         line.small = []
         for text, role in line.notes:
-            layout, more = self._lay_out(text, self._note_font(role), width)
+            layout, more = self._lay_out(text if role == "second" else tr(text), self._note_font(role), width)
             line.small.append((layout, height + 3))
             height += more + 3
         height += self._tag_height(line, gutter)
@@ -624,7 +699,7 @@ class CaptionView(QAbstractScrollArea):
 
     @staticmethod
     def _sound_words(line: _Line) -> str:
-        return line.text + (f"  ×{line.count}" if line.count > 1 else "")
+        return tr(line.text) + (f"  ×{line.count}" if line.count > 1 else "")
 
     def _sound_widths(self, line: _Line, size: int) -> tuple[int, int]:
         """Width of the emoji with the space after it, and of the words."""
@@ -632,7 +707,7 @@ class CaptionView(QAbstractScrollArea):
         return emoji, QFontMetrics(_font(size, QFont.Weight.Bold)).horizontalAdvance(self._sound_words(line))
 
     def _tag_text(self, line: _Line) -> str:
-        return line.tag if line.kind == "you" or self.show_language else ""
+        return tr(line.tag) if line.kind == "you" or self.show_language else ""
 
     def _tag_height(self, line: _Line, gutter: float) -> float:
         return 0.0 if gutter or not self._tag_text(line) else QFontMetrics(self._tag_font()).height() + 2
@@ -685,12 +760,13 @@ class CaptionView(QAbstractScrollArea):
         shown = {self.newest: not self.following, self.copy: line is not None, self.answer: bool(language),
                  self.undo: bool(self._cleared) and line is None}
         buttons = [button for button, on in shown.items() if on]
-        self.answer.setAccessibleName(f"Reply in {language}")
+        reply = f"Reply in {language}" if language else ""
+        self.answer.setAccessibleName(reply)
         newest, copy = "Newest" + (f"  ·  {unseen} new" if unseen else ""), "Copied" if self._copied else "Copy this line"
         # Shorter words, one button after the other, until all of them fit.
-        for least, *texts in ((180, newest, copy, f"Reply in {language}"),
-                              (0, newest, copy.split()[0], f"Reply in {language}"),
-                              (0, "Newest", copy.split()[0], f"Reply in {language}"),
+        for least, *texts in ((180, newest, copy, reply),
+                              (0, newest, copy.split()[0], reply),
+                              (0, "Newest", copy.split()[0], reply),
                               (0, "Newest", copy.split()[0], "Reply")):
             for button, text in zip((self.newest, self.copy, self.answer), texts):
                 button.setText(text)
@@ -828,7 +904,7 @@ class CaptionView(QAbstractScrollArea):
         painter.setPen(QColor(color))
         if line.layout:
             newest = QTextLayout.FormatRange()
-            newest.start, newest.length = len(line.plain()) - line.tail, line.tail
+            newest.start, newest.length = len(line.text) - line.tail, line.tail
             newest.format.setForeground(QColor(NEWEST))
             line.layout.draw(painter, QPointF(left, y + above), [newest] if line.live and line.tail else [])
         for (layout, place), (_, role) in zip(line.small, line.notes):
@@ -855,7 +931,7 @@ class CaptionView(QAbstractScrollArea):
 
     def _paint_help(self, painter: QPainter) -> None:
         area = QRectF(self.viewport().rect()).adjusted(24, 16, -24, -16)
-        title, first, second = self.HELP if self.captions else self.HELP_OFF
+        title, first, second = map(tr, self.HELP if self.captions else self.HELP_OFF)
         parts = [
             (ICONS["message"], _icon_font(52), ACCENT, 18.0),
             (title, _font(min(self.font_px, 32) * 1.05, QFont.Weight.Bold), TEXT, 10.0),
@@ -882,7 +958,7 @@ class CaptionView(QAbstractScrollArea):
 
 # ---------------------------------------------------------------- status
 
-class LevelMeter(QWidget):
+class LevelMeter(Worded, QWidget):
     """The last seconds of sound as moving bars, so the rhythm of a voice can be seen."""
 
     STEP = 7     # pixels for one bar
@@ -1041,9 +1117,16 @@ class StatusBar(QFrame):
         directions = QBoxLayout.Direction
         self._box.setDirection(directions.TopToBottom if narrow else directions.LeftToRight)
         self._box.setSpacing(6 if narrow else 12)
+        # The words of some languages are long. Then the smallest window has no room for the signs beside them.
+        buttons = self.pause, self.clear, self.settings
+        for size in (QSize(26, 20), QSize(0, 0)):
+            for button in buttons:
+                button.setIconSize(size)
+            if not narrow or sum(button.sizeHint().width() for button in buttons) <= SMALLEST - 40:
+                break
 
     def room_for(self, text: str) -> bool:
-        return QFontMetrics(_font(19)).horizontalAdvance(text) <= self.words.width()
+        return QFontMetrics(_font(19)).horizontalAdvance(tr(text)) <= self.words.width()
 
 
 class WarningIcon(QWidget):
@@ -1371,7 +1454,7 @@ class ReplyBar(QFrame):
     def _arrange(self) -> None:
         """One row while the reply box keeps a good width in it, else two, and three in a narrow window."""
         def width(text: str, pixels: int) -> int:
-            return QFontMetrics(_font(pixels)).horizontalAdvance(text)
+            return QFontMetrics(_font(pixels)).horizontalAdvance(tr(text))
 
         room, gap = self.width() - 22, self._box.horizontalSpacing()
         choice, others = f"To {self._names[0]}" if self._names else "Translate: off", self._names[1:]
@@ -1381,12 +1464,16 @@ class ReplyBar(QFrame):
         if len(others) > 1 and self.language.sizeHint().width() > room - gap - width("Send", 17) - 66:
             self.language.setText(f"{choice}\n+ {len(others)} languages")
         language, send = self.language.sizeHint().width(), width("Send to VRChat", 17) + 66  # icon, padding, border
-        counter = width(self.BEFORE if self._names else "Will be split", 16) + 4
+        counter = max(width(text, 16) for text in (
+            f"{REPLY_LIMIT} / {self._limit}", "Too long", *((self.BEFORE, "May be split") if self._names else ("Will be split",)))) + 4
         together = language + send + counter + 2 * gap
         spare = room - together - 2 * gap - self.phrases.sizeHint().width()
         saved = width("Send to VRChat", 17) - width("Send", 17)
         rows = 1 if spare + saved >= 300 else 2 if room >= together else 3
-        short = rows == 1 and spare < 300 or rows == 3 and room < language + send + gap
+        if rows == 3 and room < language + width("Send", 17) + 66 + gap:
+            rows = 4    # the languages have a row of their own
+        beside = {3: language, 4: counter}.get(rows, 0)
+        short = rows == 1 and spare < 300 or rows > 2 and room < beside + send + gap
         self.button.setText("Send" if short else "Send to VRChat")
         self.counter.setMinimumWidth(counter if self._names else 0)
         if rows == self._rows:
@@ -1395,12 +1482,13 @@ class ReplyBar(QFrame):
         self._rows = rows
         places = {1: ((0, 1, 1), (0, 0, 1), (0, 2, 1), (0, 3, 1)),   # row, column, columns of each part
                   2: ((0, 0, 3), (1, 0, 1), (1, 1, 1), (1, 2, 1)),
-                  3: ((0, 0, 2), (2, 0, 1), (1, 0, 2), (2, 1, 1))}[rows]
+                  3: ((0, 0, 2), (2, 0, 1), (1, 0, 2), (2, 1, 1)),
+                  4: ((0, 0, 2), (2, 0, 2), (1, 0, 1), (1, 1, 1))}[rows]
         for widget, (row, column, columns) in zip((self._words, self.language, self.counter, self.button), places):
             self._box.removeWidget(widget)
             self._box.addWidget(widget, row, column, 1, columns)
         for column in range(4):
-            self._box.setColumnStretch(column, column == (0 if rows == 3 else 1))
+            self._box.setColumnStretch(column, column == (0 if rows > 2 else 1))
         self._changed()
         self.arranged.emit()
 
@@ -1427,8 +1515,9 @@ class ReplyBar(QFrame):
         notes = [f"{length} / {self._limit}", self.BEFORE if self._names else "",
                  "Too long" if self._too_long else split]
         line = "  ·  ".join(filter(None, notes))
-        room = self.width() - 22 - self.language.sizeHint().width() - self.button.sizeHint().width() - 24
-        flat = self._rows == 3 or self._rows == 2 and QFontMetrics(_font(16)).horizontalAdvance(line) <= room
+        beside = (self.button,) if self._rows == 4 else (self.language, self.button)
+        room = self.width() - 52 - sum(button.sizeHint().width() for button in beside)
+        flat = self._rows == 3 or self._rows > 1 and QFontMetrics(_font(16)).horizontalAdvance(tr(line)) <= room
         self.counter.setText(line if flat else "\n".join(filter(None, notes)))
         if self.counter.property("over") != over:
             self.counter.setProperty("over", over)
@@ -1456,7 +1545,7 @@ class ReplyBar(QFrame):
 
 # ---------------------------------------------------------------- settings
 
-class Row(QAbstractButton):
+class Row(Worded, QAbstractButton):
     """A whole row to click: a switch, one of several choices, or a link to another page."""
 
     PAD = 16
@@ -1480,12 +1569,21 @@ class Row(QAbstractButton):
             self.updateGeometry()
             self.update()
 
+    def reword(self) -> None:
+        super().reword()
+        self.updateGeometry()
+        self.update()
+
+    def fits(self, wanted: str) -> bool:
+        """Whether the title has these letters, in English or as it is shown."""
+        return wanted in self.title.casefold() or wanted in tr(self.title).casefold()
+
     def _heights(self, width: int) -> tuple[int, int]:
         left, right = self._sides()
         box = QRect(0, 0, max(60, width - left - right), 4000)
         wrap = Qt.TextFlag.TextWordWrap.value
-        title = QFontMetrics(_font(18)).boundingRect(box, wrap, self.title).height()
-        note = QFontMetrics(self._note_font()).boundingRect(box, wrap, self.note).height() if self.note else 0
+        title = QFontMetrics(_font(18)).boundingRect(box, wrap, tr(self.title)).height()
+        note = QFontMetrics(self._note_font()).boundingRect(box, wrap, tr(self.note)).height() if self.note else 0
         return title, note
 
     def _note_font(self) -> QFont:
@@ -1493,7 +1591,12 @@ class Row(QAbstractButton):
 
     def _sides(self) -> tuple[int, int]:
         left = self.PAD + (40 if self.emoji else 0) + (40 if self.kind == "choice" else 0)
-        return left, self.PAD + {"switch": 112, "choice": 0, "link": 34, "send": 34}[self.kind]
+        return left, self.PAD + {"switch": 74 + self._state_width(), "choice": 0, "link": 34, "send": 34}[self.kind]
+
+    @staticmethod
+    def _state_width() -> int:
+        """Room for "On" or "Off" beside the switch."""
+        return max(38, *(QFontMetrics(_font(16)).horizontalAdvance(tr(state)) + 2 for state in ("On", "Off")))
 
     def hasHeightForWidth(self) -> bool:
         return True
@@ -1533,11 +1636,11 @@ class Row(QAbstractButton):
         wrap = Qt.TextFlag.TextWordWrap.value
         painter.setFont(_font(18))
         painter.setPen(QColor(TEXT))
-        painter.drawText(QRect(left, y, width, title_height + 2), wrap, self.title)
+        painter.drawText(QRect(left, y, width, title_height + 2), wrap, tr(self.title))
         if self.note:
             painter.setFont(self._note_font())
             painter.setPen(QColor(WARN if self.warning else DIM))
-            painter.drawText(QRect(left, y + title_height, width, note_height + 2), wrap, self.note)
+            painter.drawText(QRect(left, y + title_height, width, note_height + 2), wrap, tr(self.note))
         middle = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
         if self.emoji:
             painter.setPen(QColor(TEXT))
@@ -1565,8 +1668,8 @@ class Row(QAbstractButton):
         painter.drawEllipse(QPointF(track.right() - 15 if on else track.left() + 15, track.center().y()), 9.5, 9.5)
         painter.setFont(_font(16))
         painter.setPen(QColor(GOOD if on else DIM))
-        painter.drawText(QRectF(track.left() - 46, 0, 38, self.height()),
-                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, "On" if on else "Off")
+        painter.drawText(QRectF(track.left() - 8 - self._state_width(), 0, self._state_width(), self.height()),
+                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, tr("On" if on else "Off"))
 
     def _paint_choice(self, painter: QPainter) -> None:
         middle = QPointF(self.PAD + 13, self.height() / 2)
@@ -1586,11 +1689,18 @@ class RowGrid(QWidget):
     def __init__(self, rows: Sequence[Row], column: int = 270) -> None:
         super().__init__()
         self._rows, self._column, self._columns = list(rows), column, 1
+        self.sorted = False
         self._hidden: set[Row] = set()
         self._grid = QGridLayout(self)
         self._grid.setContentsMargins(0, 0, 0, 0)
         self._grid.setSpacing(4)
         self._arrange()
+
+    def reword(self) -> None:
+        """Names that stand in the order of the alphabet have another order in another language."""
+        if self.sorted:
+            self._rows.sort(key=lambda row: tr(row.title).casefold())
+            self._arrange()
 
     def show_only(self, rows: Sequence[Row]) -> None:
         self._hidden = set(self._rows) - set(rows)
@@ -1668,7 +1778,7 @@ class Page(QWidget):
         button = _button("Back", "back", primary=True)
         button.clicked.connect(self.back)
         self.header_box.addWidget(button)
-        self.header_box.addWidget(_label(title, "heading"), 1)
+        self.header_box.addWidget(_label(title, "heading", wrap=True), 1)
 
         self.content = QWidget()
         self.column = QVBoxLayout(self.content)
@@ -1744,6 +1854,8 @@ class LanguagePage(Page):
             self.column.addWidget(self.search)
         self.column.addWidget(self.rows[self._default])
         self._grid = RowGrid([row for code, row in self.rows.items() if code != self._default], 210)
+        self._grid.sorted = True
+        self._grid.reword()
         self.column.addWidget(self._grid)
         self._none = _label("No language with that name.", "note")
         self._none.hide()
@@ -1760,7 +1872,7 @@ class LanguagePage(Page):
 
     def _filter(self, text: str) -> None:
         wanted = text.strip().casefold()
-        found = [row for row in self.rows.values() if wanted in row.title.casefold()]
+        found = [row for row in self.rows.values() if row.fits(wanted)]
         self.rows[self._default].setVisible(self.rows[self._default] in found)
         self._grid.show_only(found)
         self._none.setVisible(not found)
@@ -1919,7 +2031,7 @@ class PhrasesPage(Page):
                 self.boxes.append(edit)
                 self.deletes.append(delete)
         else:
-            self.rows = [Row("send", phrase) for phrase in self._phrases]
+            self.rows = [Row("send", Raw(phrase)) for phrase in self._phrases]
             for row in self.rows:
                 row.clicked.connect(lambda _=False, phrase=row.title: self._press(lambda: self.send.emit(phrase)))
             box = QVBoxLayout(self._part)
@@ -1962,7 +2074,7 @@ class NotesPage(Page):
         self.version.setText(f"Version {version}" + (f" ({size / 1e6:.0f} MB to download)" if size >= 1e6 else ""))
         text = "\n".join(_clean(line) for line in notes.splitlines()).strip()
         text = re.sub(r"\S{20}(?=\S)", "\\g<0>\u200b", text)  # places where a long word may go to the next line
-        self.notes.setText(text or "There is no text about this version.")
+        self.notes.setText(Raw(text) if text else "There is no text about this version.")
         self.notes.parentWidget().setVisible(bool(version))
 
 
@@ -2031,8 +2143,8 @@ class LogPage(Page):
         self.remove.setEnabled(news.sent > 0 and not news.deleting)
         rows = news.text.splitlines()
         first = "This is the text of this start of the program" + (", the newest 200 lines" if len(rows) > 200 else "")
-        words = "\n".join([first + ":", *map(_clean, rows[-200:])]) if rows else "Nothing yet."
-        self.text.setText(re.sub(r"\S{20}(?=\S)", "\\g<0>\u200b", words))
+        words = "\n".join([tr(first + ":"), *map(_clean, rows[-200:])]) if rows else "Nothing yet."
+        self.text.setText(Raw(re.sub(r"\S{20}(?=\S)", "\\g<0>\u200b", words)))
 
 
 class SourcePage(Page):
@@ -2057,6 +2169,8 @@ class SourcePage(Page):
         self.refresh_button = _button("Refresh", "refresh")
         self.refresh_button.clicked.connect(self.refresh)
         self.header_box.addWidget(self.refresh_button)
+        self._own_row = QHBoxLayout()   # for the button, when the title needs the room
+        self.layout().insertLayout(1, self._own_row)
 
     def open(self, current: str) -> None:
         self._current = current
@@ -2088,6 +2202,27 @@ class SourcePage(Page):
             self.refresh_button.setEnabled(False)
             self._show("Please wait", "Reading the list from Windows.", waiting=True)
 
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self._place_refresh()   # the words can be longer than the last time
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._place_refresh()
+
+    def _place_refresh(self) -> None:
+        parts = [self.header_box.itemAt(index).widget() for index in range(2)] + [self.refresh_button]
+        edge = self.header_box.contentsMargins()
+        need = sum(part.minimumSizeHint().width() for part in parts) + 2 * self.header_box.spacing() + edge.left() + edge.right()
+        place, other = self.header_box, self._own_row
+        if need > self.width():
+            place, other = other, place
+        if place.indexOf(self.refresh_button) < 0:
+            other.removeWidget(self.refresh_button)
+            place.addWidget(self.refresh_button)
+            row = place is self._own_row
+            self._own_row.setContentsMargins(14 * row, 12 * row, 14 * row, 0)
+
     def _received(self, question: int, sources: list[Source] | None) -> None:
         if question != self._question:
             return  # already shown, or there is a newer question
@@ -2118,7 +2253,7 @@ class SourcePage(Page):
             box = self.card(title, note)
             for source in group:
                 known = waiting or source in self.sources
-                row = Row("choice", source.name, "" if known else "Not found right now")
+                row = Row("choice", source.name if kind in ("default", "voice") else Raw(source.name), "" if known else "Not found right now")
                 row.setChecked(source.id == self._current)
                 row.clicked.connect(lambda _=False, id=source.id: self.picked.emit(id))
                 self.rows[source.id] = row
@@ -2128,11 +2263,11 @@ class SourcePage(Page):
     def name_of(self, source_id: str) -> str:
         for source in self.sources:
             if source.id == source_id:
-                return source.name
+                return source.name if source.kind == "default" else Raw(source.name)
         kind, _, name = source_id.partition(":")
         if kind == "default" or not name:
             return self.EVERYTHING
-        return name.removesuffix(".exe") if kind == "app" else name
+        return Raw(name.removesuffix(".exe") if kind == "app" else name)
 
 
 class MicPage(SourcePage):
@@ -2154,19 +2289,19 @@ class Stepper(QWidget):
         self.minus, self.plus = _button("", "minus"), _button("", "plus")
         for button, by, name in ((self.minus, -step, less), (self.plus, step, more)):
             button.setAccessibleName(name)
-            button.setFixedWidth(60)
+            button.setFixedWidth(52)
             button.setAutoRepeat(True)
             button.setAutoRepeatDelay(500)
             button.setAutoRepeatInterval(150)
             button.clicked.connect(lambda _=False, by=by: self._change(by))
         self.number = _label("", "heading")
         self.number.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.number.setFixedWidth(80)
-        name = _label(title, "")
+        self.number.setFixedWidth(94)
+        name = _label(title, "", wrap=True)
         name.setStyleSheet("font-size: 18px; font-weight: 600;")
         bar = QHBoxLayout(self)
         bar.setContentsMargins(16, 4, 16, 4)
-        bar.setSpacing(8)
+        bar.setSpacing(6)
         bar.addWidget(name, 1)
         for widget in (self.minus, self.number, self.plus):
             bar.addWidget(widget)
@@ -2198,7 +2333,7 @@ class TextSize(QWidget):
         self.minus.setAccessibleName("Smaller text")
         self.plus.setAccessibleName("Bigger text")
         for button, step in ((self.minus, -2), (self.plus, 2)):
-            button.setFixedWidth(76)
+            button.setFixedWidth(72)
             button.setAutoRepeat(True)
             button.setAutoRepeatDelay(500)
             button.setAutoRepeatInterval(120)
@@ -2206,7 +2341,7 @@ class TextSize(QWidget):
         self.number = _label("", "heading")
         self.number.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.number.setFixedWidth(64)
-        name = _label("Text size", "")
+        name = _label("Text size", "", wrap=True)
         name.setStyleSheet("font-size: 18px; font-weight: 600;")
         self.example = _label("This is how captions look.", "", wrap=True)
         bar = QHBoxLayout()
@@ -2251,11 +2386,11 @@ class VoicePage(SourcePage):
 
 def _voice_name(voice: Voice) -> str:
     if voice.id.startswith("hf:"):
-        return f"{voice.name}, {voice.ai}"
+        return f"{own(voice.name)}, {voice.ai}"
     if voice.ai:
-        return f"{voice.name}, {'woman' if voice.woman else 'man'}, {voice.ai}"
+        return f"{own(voice.name)}, {'woman' if voice.woman else 'man'}, {voice.ai}"
     country = QLocale.territoryToString(QLocale(voice.language).territory())
-    return f"{voice.name}, {'woman' if voice.woman else 'man'}, {country}"
+    return f"{own(voice.name)}, {'woman' if voice.woman else 'man'}, {country}"
 
 
 class AiVoiceBox(QWidget):
@@ -2306,7 +2441,7 @@ class FoundVoiceBox(QWidget):
         box = QVBoxLayout(self)
         box.setContentsMargins(16, 8, 16, 8)
         box.setSpacing(4)
-        box.addWidget(_label(f"{language}: {voice.title}", "text", wrap=True))
+        box.addWidget(_label(f"{language}: {own(voice.title)}", "text", wrap=True))
         # A long name has no spaces, so it needs places where a line may end.
         box.addWidget(_label(f"{max(voice.size // 1_000_000, 1)} MB · {licence}\n" + re.sub(r"([/_.-])", "\\1\u200b", name),
                              "note", wrap=True))
@@ -2315,11 +2450,8 @@ class FoundVoiceBox(QWidget):
         self.use, self.button = _button("Use this voice", primary=True), _button("Download")
         self.use.clicked.connect(lambda: self.pressed.emit(voice.id, "use"))
         self.button.clicked.connect(lambda: self.pressed.emit(voice.id, self._action))
-        bar = QHBoxLayout()
-        bar.setSpacing(8)
-        bar.addWidget(self.use)
-        bar.addWidget(self.button)
-        bar.addStretch(1)
+        bar = Buttons(self.use, self.button)
+        bar.setContentsMargins(0, 0, 0, 0)
         box.addLayout(bar)
         self.show_state(AiVoiceState(voice.id))
 
@@ -2446,6 +2578,7 @@ class SettingsPage(Page):
     changed = Signal(str, object)  # name of the setting, new value
     open_sources = Signal()
     open_languages = Signal()
+    open_program_languages = Signal()
     open_caption_languages = Signal(str)  # name of the setting
     open_replies = Signal()
     open_mics = Signal()
@@ -2460,6 +2593,11 @@ class SettingsPage(Page):
         self._settings = settings
         self.switches: dict[str, Row] = {}
         self.categories: dict[str, Row] = {}
+
+        box = self.card("")
+        self.program_language = Row("link", "Language of the program", emoji="🌐")
+        self.program_language.clicked.connect(self.open_program_languages)
+        box.addWidget(self.program_language)
 
         box = self.card("Listening")
         self._switch(box, "captions", "Show captions of other people")
@@ -2567,17 +2705,15 @@ class SettingsPage(Page):
         box.addWidget(self.voice)
         self._switch(box, "voice_slow", "Speak slower", "Only for the fast AI voice")
         self.voice_buttons = QWidget()
-        grid = QGridLayout(self.voice_buttons)
-        grid.setContentsMargins(16, 4, 16, 8)
+        buttons = Buttons(parent=self.voice_buttons)
         self.voice_cable, self.voice_add, self.voice_again, self.voice_try = (
             _button(text) for text in ("Get VB-CABLE", "Windows voices", "Look again", "Say a test"))
-        for number, (button, press) in enumerate((      # the last one can be hidden
+        for button, press in (      # the last one can be hidden
                 (self.voice_try, self._try_voice), (self.voice_again, self.voice_look.emit),
                 (self.voice_add, lambda: self.open_link.emit("ms-settings:speech")),
-                (self.voice_cable, lambda: self.open_link.emit("https://vb-audio.com/Cable/")))):
+                (self.voice_cable, lambda: self.open_link.emit("https://vb-audio.com/Cable/"))):
             button.clicked.connect(lambda _=False, press=press: press())
-            grid.addWidget(button, number // 2, number % 2)
-        grid.setColumnStretch(2, 1)
+            buttons.addWidget(button)
         box.addWidget(self.voice_buttons)
         self.voice_answer = _label("", "text", wrap=True)
         self.voice_answer.setContentsMargins(16, 0, 16, 8)
@@ -2630,12 +2766,7 @@ class SettingsPage(Page):
         self.vr_pin_button.clicked.connect(self._pin_vr)
         self.vr_test_button = _button("Show test text")
         self.vr_test_button.clicked.connect(self.vr_test)
-        line = QHBoxLayout()
-        line.setContentsMargins(16, 4, 16, 8)
-        line.addWidget(self.vr_pin_button)
-        line.addWidget(self.vr_test_button)
-        line.addStretch(1)
-        box.addLayout(line)
+        box.addLayout(Buttons(self.vr_pin_button, self.vr_test_button))
         self._vr = ("off", "")
 
         box = self.card("XSOverlay pop-ups", "They are not shown while the caption panel above is in VR.")
@@ -2693,7 +2824,7 @@ class SettingsPage(Page):
         self.refresh()
 
     def set_pc(self, text: str) -> None:
-        self.pc.setText(text)
+        self.pc.setText(Raw(text))
 
     def set_engine(self, text: str) -> None:
         """What really runs: it can differ from the choice, for example when the memory was too small."""
@@ -2708,8 +2839,8 @@ class SettingsPage(Page):
         delay = f"Usual delay: {statistics.median(self.delays):.1f} seconds" if self.delays else ""
         chosen, engine = self._settings.graphics, ()
         if chosen in GRAPHICS_ENGINES:      # what these say is what really runs
-            engine = f"Chosen engine: {GRAPHICS_ENGINES[chosen].name}", self.translation.text(), self.voice_state.ai
-        text = "\n".join(filter(None, (self.pc.text(), self.engine.text(), *engine, delay, self.times)))
+            engine = f"Chosen engine: {GRAPHICS_ENGINES[chosen].name}", self.translation.english(), self.voice_state.ai
+        text = "\n".join(filter(None, (self.pc.text(), self.engine.english(), *engine, delay, self.times)))
         QGuiApplication.clipboard().setText(text)
         self.copy_pc.setText("Copied")
         self._copied.start()
@@ -2763,6 +2894,8 @@ class SettingsPage(Page):
         s = self._settings
         codes, replies = s.caption_languages(), _names(s.reply_languages())
         self.logs.set_note("On" if s.send_logs else "Off")
+        self.program_language.set_note(Raw(PROGRAM_LANGUAGES[s.program_language])
+                                       if s.program_language in PROGRAM_LANGUAGES else "Auto: the language of Windows")
         self.switches["captions"].set_note(
             "Turn this off if you only want to speak or type. Then the AI for captions and sounds is not loaded, and "
             "your game has more memory." if s.captions else
@@ -3007,7 +3140,7 @@ class CaptionWindow(QWidget):
         self.setPalette(palette)
         self.setFont(_font(17, QFont.Weight.Normal))
         self.setStyleSheet(STYLE)
-        self.setMinimumSize(400, 440)
+        self.setMinimumSize(SMALLEST, 440)
 
         self.status = StatusBar()
         self.banner = Banner()
@@ -3038,6 +3171,10 @@ class CaptionWindow(QWidget):
         self.source_page = SourcePage(list_sources)
         self.mic_page = MicPage(list_microphones, "Microphone")
         self.language_page = LanguagePage(languages)
+        self.program_language_page = LanguagePage(PROGRAM_LANGUAGES, "Language of the program",
+                                                  note="The language of Windows, when the program has it")
+        for code, name in PROGRAM_LANGUAGES.items():
+            self.program_language_page.rows[code].title = Raw(name)     # everybody finds the own one
         self.own_language_page = LanguagePage(
             languages, "My language",
             note="Finds the language by itself. For short sentences it is better to choose your language.")
@@ -3061,7 +3198,7 @@ class CaptionWindow(QWidget):
         self.notes_page = NotesPage()
         self.log_page = LogPage()
         self.pages = QStackedWidget(self)
-        for page in (main, self.settings_page, self.source_page, self.language_page, self.replies_page, self.notes_page,
+        for page in (main, self.settings_page, self.source_page, self.language_page, self.program_language_page, self.replies_page, self.notes_page,
                      *self.caption_language_pages.values(), *self.reply_language_pages.values(),
                      self.mic_page, self.own_language_page, self.typed_language_page, self.voice_page,
                      self.find_voices_page, self.phrases_page, self.log_page):
@@ -3126,11 +3263,13 @@ class CaptionWindow(QWidget):
             panel.pressed.connect(self._update_pressed)
         self.source_page.picked.connect(lambda source: self._picked("source", source))
         self.language_page.picked.connect(lambda code: self._picked("language", code))
+        self.settings_page.open_program_languages.connect(self._open_program_languages)
+        self.program_language_page.picked.connect(lambda code: self._picked("program_language", code))
         self.mic_page.picked.connect(lambda source: self._picked("mic", source))
         self.own_language_page.picked.connect(lambda code: self._picked("mic_language", code))
         for name, page in self.caption_language_pages.items():
             page.picked.connect(lambda code, name=name: self._picked(name, code))
-        for page in (self.source_page, self.language_page, self.mic_page, self.own_language_page, self.typed_language_page,
+        for page in (self.source_page, self.language_page, self.program_language_page, self.mic_page, self.own_language_page, self.typed_language_page,
                      self.voice_page, self.find_voices_page, self.log_page, *self.caption_language_pages.values()):
             page.back.connect(lambda: self.pages.setCurrentWidget(self.settings_page))
 
@@ -3300,6 +3439,7 @@ class CaptionWindow(QWidget):
         button.setAccessibleName(button.text())
         button.setProperty("primary", paused)
         _set_button_icon(button, "play" if paused else "pause")
+        self.status.set_narrow(self.width() < 740)
         button.style().polish(button)
         self.status.meter.set_muted(paused)
         self._show_status()
@@ -3344,15 +3484,28 @@ class CaptionWindow(QWidget):
         elif speech == "error":
             self.speak.tell("Your words cannot become text now.", WARN)
         elif state == "words":
-            self.speak.tell(text, LIVE, newest=True)
+            self.speak.tell(Raw(text), LIVE, newest=True)
         elif state == "unclear":
-            self.speak.tell("Not sent, not clear. Please say it again." + (f" ({text})" if text else ""), WARN)
+            self.speak.tell("Not sent, not clear. Please say it again." + (f" ({own(text)})" if text else ""), WARN)
         elif state == "waiting":
             self.speak.tell(text or "Opening the microphone", DIM)
         elif speech != "ok":
             self.speak.tell("You can speak. The AI is starting, so your first words come later.", WARN)
         else:
             self.speak.tell("Speak now", GOOD)
+
+    def _open_program_languages(self) -> None:
+        self.program_language_page.open(self.settings.program_language)
+        self.pages.setCurrentWidget(self.program_language_page)
+
+    def _reword(self) -> None:
+        """Show every text again, in the language that was chosen now."""
+        self.setFont(_font(17, QFont.Weight.Normal))
+        for widget in self.findChildren(QWidget):
+            if hasattr(widget, "reword"):
+                widget.reword()
+        self.view.reword()
+        self.status.set_narrow(self.width() < 740)
 
     def _open_mics(self) -> None:
         self.mic_page.open(self.settings.mic)
@@ -3723,6 +3876,8 @@ class CaptionWindow(QWidget):
         row = self.settings_page.switches.get(name)
         stay = self._stay_at(row) if row else None
         setattr(self.settings, name, value)
+        if name == "program_language" and program_words.choose(value):
+            self._reword()
         if self._reply_in and not self.settings.vrchat:
             self._answer_in("")
         if self.settings.needs_translator() and not needed:

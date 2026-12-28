@@ -39,9 +39,12 @@ def repair_dialog(files: list) -> bool:
     """Show the exact offer first. Only the button starts a network request."""
     import setup
     from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar,
-                                   QPushButton, QVBoxLayout)
+    from PySide6.QtWidgets import QDialog, QHBoxLayout, QPlainTextEdit, QProgressBar, QVBoxLayout
+    from voicecaptions import words
+    from voicecaptions.settings import Settings
+    from voicecaptions.worded import QLabel, QPushButton
 
+    words.choose(Settings.load(ROOT / "settings.json").program_language)
     dialog = QDialog()
     dialog.setWindowTitle("Voice Captions")
     dialog.resize(640, 440)

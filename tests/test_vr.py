@@ -148,7 +148,7 @@ class ServerTest(unittest.TestCase):
         return vr_process.Panel(self.steam, "key", "name", lambda w, h, _card: vr_process.Picture(w, h, None))
 
     def begin(self, **order) -> None:
-        self.orders.put({"lines": [["Hello", "done"]], **order})
+        self.orders.put({"lines": [["Hello", "done"]], "look": "Look there.", **order})
         self.thread.start()
         self.addCleanup(self.end)
         self.assertTrue(wait_for(lambda: self.news), "no answer")
@@ -196,7 +196,7 @@ class ServerTest(unittest.TestCase):
         begin, self.steam.error = time.monotonic(), 0
         self.assertTrue(wait_for(lambda: self.steam.all("PLACE_IN_ROOM")))
         self.assertGreater(time.monotonic() - begin, 0.45)
-        self.assertIn([["Look at the place where you want the captions.", "done"], ["1", "second"]], self.painter.seen)
+        self.assertIn([["Look there.", "done"], ["1", "second"]], self.painter.seen)
 
     def test_pin(self) -> None:
         self.begin(place="room")
@@ -205,7 +205,7 @@ class ServerTest(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.steam.all("PLACE_IN_ROOM")))
         # The face is at 1, 1.6, 2 and looks to +x: 1.2 m that way, 0.35 m lower, straight, and it looks back.
         self.assertEqual(self.steam.all("PLACE_IN_ROOM")[0], (1, [[0, 0, -1, 2.2], [0, 1, 0, 1.25], [1, 0, 0, 2]]))
-        self.assertIn([["Look at the place where you want the captions.", "done"], ["1", "second"]], self.painter.seen)
+        self.assertIn([["Look there.", "done"], ["1", "second"]], self.painter.seen)
         self.assertTrue(wait_for(lambda: self.painter.seen[-1] == [["Hello", "done"]]))
         pinned = [news for news in self.news if news["state"] == "pinned"]
         self.assertEqual(len(pinned[0]["matrix"]), 12)
