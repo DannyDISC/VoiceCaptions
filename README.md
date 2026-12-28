@@ -153,7 +153,7 @@ chatbox. You choose the voice:
 | **Windows** | About 35, each one is added in Windows | No, or small | Nothing. It can sound like a robot |
 | **Fast AI voice** | 41 | 2.0 GB | 3.6 GB of free graphics memory, or only the processor |
 | **Big AI voice** | 27 | 3.6 GB | 7.8 GB of free graphics memory, so a card with 24 GB in VR |
-| **Found voices** | About 30 | About 114 MB each | Nothing. They sound simpler |
+| **Found voices** | About 35 | About 114 MB each | Nothing. They sound simpler |
 
 The AI voices sound more natural. To get one, turn on the computer voice and press **Download** in the same place. Each has
 a man (Milo) and a woman (Mia). They work on your PC, without the internet, and your words are not sent anywhere.
@@ -163,7 +163,7 @@ a man (Milo) and a woman (Mia). They work on your PC, without the internet, and 
 search field, press **Download**, and then **Use this voice**.
 
 - The list has only voices that work in this program, and it shows the licence and the size before the download. Most of them
-  are for **non-commercial use only**: do not use them when you earn money, for example with a stream.
+  (today all of them) are for **non-commercial use only**: do not use them when you earn money, for example with a stream.
 - These voices are not part of Voice Captions. We did not make them and did not check them.
 - They cannot read numbers, and very short words are often not clear. Then another voice speaks, if you have one.
 
