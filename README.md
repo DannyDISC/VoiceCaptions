@@ -5,7 +5,7 @@ It works with VRChat, Discord, YouTube, games and other programs. Captions can h
 You can type or speak replies for VRChat, also in up to three other languages at once.
 The speech AI and the translator run on your own PC. Sound and captions stay there. Only your own replies go to VRChat, and captions when you turn that on.
 
-> **This is a dev version (1.9.0-dev), not a finished program.** Until now it ran on only two PCs: one with
+> **This is a dev version (1.10.0-dev), not a finished program.** Until now it ran on only two PCs: one with
 > AMD Radeon RX 7900 XT, AMD Ryzen 7 7800X3D and Windows 11, and the PC of a tester with **NVIDIA GeForce RTX 4090** and a modern
 > **Intel** processor. Others should work, but **nobody has tested them yet**.
 > If you try it, please [tell us how it went](#help-to-test).
@@ -86,6 +86,13 @@ The words show above your head, like your own message. Swear words and wrong tra
 With two caption languages, the second one comes in brackets under the first. VRChat gets it only when there is
 room and when it comes within 2 seconds. When people talk fast, it is often left out, because the first language is more important.
 
+## Send a ready sentence
+
+Press **Phrases** at the reply box and then a sentence, for example "I am deaf. I read captions." It goes to VRChat at once.
+It is a reply like the ones that you type: it is translated when you turned that on, and the computer voice says it.
+
+Press **Change** to write your own sentences, up to 12. Press **Done** at the end. They are saved only on your PC, in `settings.json`.
+
 ## Translate your replies
 
 You type in your own language, and the VRChat chatbox shows your words in one, two or three others. This is off until you turn it on.
@@ -105,6 +112,11 @@ You type in your own language, and the VRChat chatbox shows your words in one, t
 | **The first language did not work. Your own words were sent in its place.** | The other languages were sent too, under your own words. |
 | **Sent in 2 parts** | It was too long for one message. The parts show one after the other. |
 | **Partly sent** | VRChat was turned off in Settings while a long message was sent. |
+
+**To answer only one time in another language:** press a caption of that person, and then **Reply in Korean** (or the language of
+that caption). Only your next reply goes to Korean, also a ready sentence. After that, your usual choice is back.
+To take it back before you send, press **Once · Cancel** at the reply box. The AI can be wrong about the language of a caption, so look at it first.
+This needs the translator too. If it was not running, it needs a few seconds to start, and it stops again about a minute after your reply.
 
 **Short messages are best.** One VRChat message has room for 144 letters. For three languages in one message, type up to
 about 45 letters, for two up to about 70. A longer text is sent in parts, often 2 or 3, one after the other.
@@ -294,7 +306,7 @@ Swear words are not hidden.
 
 ## Good to know
 
-- Voice Captions does not save sound, captions or what you type.
+- Voice Captions does not save sound, captions or what you type. Only your ready sentences are saved, on your PC.
 - It uses the internet only for downloads and for the voice search that you start, and to look for a new version. VRChat sends your chatbox to the people near you.
 - Captions can be wrong, sometimes also without a (?). Do not use them for medical or emergency talk.
 - When people talk at the same time, you often get only the loudest person. It does not show who talks.

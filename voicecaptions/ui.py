@@ -39,9 +39,11 @@ from .events import (
 )
 from .languages import (
     AI_VOICES, ARABIC_LETTERS, CAPTION_LANGUAGES, FINISHED_ONLY, GRAPHICS_ENGINES, WINDOWS_LANGUAGES, choose,
-    voices_for,
+    code_of, voices_for,
 )
-from .settings import CAPTION_CHOICES, REPLY_CHOICES, VR_LIMITS, Settings
+from .settings import (
+    CAPTION_CHOICES, MAX_PHRASES, PHRASE_LETTERS, REPLY_CHOICES, VR_LIMITS, Settings, tidy_phrases,
+)
 
 if TYPE_CHECKING:
     from .updater import UpdateStatus
@@ -85,7 +87,7 @@ ICONS = {
     "pause": "\ue769", "play": "\ue768", "clear": "\ue74d", "settings": "\ue713", "back": "\ue72b",
     "refresh": "\ue72c", "check": "\ue73e", "copy": "\ue8c8", "send": "\ue724", "down": "\ue74b",
     "next": "\ue76c", "plus": "\ue710", "minus": "\ue738", "close": "\ue711",
-    "undo": "\ue7a7", "message": "\ue8bd", "language": "\ue774", "microphone": "\ue720",
+    "undo": "\ue7a7", "message": "\ue8bd", "language": "\ue774", "microphone": "\ue720", "edit": "\ue70f",
 }
 
 STYLE = f"""
@@ -306,6 +308,8 @@ class _Line:
 
 
 class CaptionView(QAbstractScrollArea):
+    answer_in = Signal(str)  # code of a language
+
     """The list of captions, drawn by hand so that live text can change without flicker or jumps."""
 
     MARGIN = 20
@@ -324,11 +328,13 @@ class CaptionView(QAbstractScrollArea):
         self.font_px = 26
         self.show_language = True
         self.captions = True   # False: the person only speaks or types
+        self.can_answer: Callable[[str], str] = lambda name: ""  # the code of a language that a reply can go to
         self.following = True
         self._lines: list[_Line] = []
         self._closed: deque[tuple[int, float]] = deque(maxlen=200)  # finished captions: id and start
         self._cleared: list[_Line] = []
         self._selected: _Line | None = None
+        self._copied = False
         self._anchor: tuple[_Line, float] | None = None  # what stays in place while not following
         self._placing = False
         self._top = 0       # place of this list in the window
@@ -351,10 +357,13 @@ class CaptionView(QAbstractScrollArea):
         self.copy = _button("Copy this line", "copy", primary=True)
         self.copy.setParent(self)
         self.copy.clicked.connect(self._copy)
+        self.answer = _button("Reply", "language", primary=True)
+        self.answer.setParent(self)
+        self.answer.clicked.connect(self._answer)
         self.undo = _button("Undo clear", "undo")
         self.undo.setParent(self)
         self.undo.clicked.connect(self._undo_clear)
-        for button in (self.newest, self.copy, self.undo):
+        for button in (self.newest, self.copy, self.answer, self.undo):
             button.setMinimumHeight(self.DOCK - 16)
             button.hide()
 
@@ -670,14 +679,25 @@ class CaptionView(QAbstractScrollArea):
 
     def _place_buttons(self) -> None:
         unseen = sum(line.unseen for line in self._lines)
-        self.newest.setText("Newest" + (f"  ·  {unseen} new" if unseen else ""))
-        shown = {self.newest: not self.following, self.copy: self._selected is not None,
-                 self.undo: bool(self._cleared) and self._selected is None}
+        line = self._selected
+        language = line.tag if line and self._answer_code() else ""
+        shown = {self.newest: not self.following, self.copy: line is not None, self.answer: bool(language),
+                 self.undo: bool(self._cleared) and line is None}
         buttons = [button for button, on in shown.items() if on]
+        self.answer.setAccessibleName(f"Reply in {language}")
+        newest, copy = "Newest" + (f"  ·  {unseen} new" if unseen else ""), "Copied" if self._copied else "Copy this line"
+        # Shorter words, one button after the other, until all of them fit.
+        for texts in ((newest, copy, f"Reply in {language}"), (newest, copy.split()[0], f"Reply in {language}"),
+                      ("Newest", copy.split()[0], f"Reply in {language}"), ("Newest", copy.split()[0], "Reply")):
+            for button, text in zip((self.newest, self.copy, self.answer), texts):
+                button.setText(text)
+            for button in shown:
+                button.resize(max(button.sizeHint().width(), 180 if texts[1] == copy else 0), self.DOCK - 16)
+            width = sum(button.width() for button in buttons) + 12 * (len(buttons) - 1)
+            if width <= self.width() - 16:
+                break
         for button, on in shown.items():
             button.setVisible(on)
-            button.resize(max(button.sizeHint().width(), 180), self.DOCK - 16)
-        width = sum(button.width() for button in buttons) + 12 * (len(buttons) - 1)
         x = (self.width() - width) // 2
         y = 8 if self.following else self.height() - self.DOCK + 8
         for button in buttons:
@@ -737,8 +757,7 @@ class CaptionView(QAbstractScrollArea):
         self._press = None
 
     def _select(self, line: _Line | None) -> None:
-        self._selected = line
-        self.copy.setText("Copy this line")
+        self._selected, self._copied = line, False
         if line:
             self._deselect_timer.start()
         else:
@@ -748,9 +767,19 @@ class CaptionView(QAbstractScrollArea):
     def _copy(self) -> None:
         if self._selected:
             QGuiApplication.clipboard().setText(self._selected.copied().replace("\u2028", "\n"))
-            self.copy.setText("Copied")
+            self._copied = True
             self._place_buttons()
             self._deselect_timer.start(1500)
+
+    def _answer_code(self) -> str:
+        line = self._selected
+        return self.can_answer(line.tag) if line and line.kind == "speech" else ""
+
+    def _answer(self) -> None:
+        code = self._answer_code()
+        self._select(None)
+        if code:
+            self.answer_in.emit(code)
 
     # ---- drawing
 
@@ -1286,12 +1315,21 @@ class ReplyBar(QFrame):
         self.edit = ReplyEdit()
         self.counter = _label("", "counter")
         self.button = _button("Send to VRChat", "send", primary=True)
+        self.phrases = _button("Phrases", "message")
+        self.phrases.setMinimumHeight(TARGET + 4)
+        self._words = QWidget()  # the reply box and the button for ready sentences
+        words = QHBoxLayout(self._words)
+        words.setContentsMargins(0, 0, 0, 0)
+        words.setSpacing(12)
+        words.addWidget(self.edit, 1)
+        words.addWidget(self.phrases)
         self.language = _button("Translate: off", "language")
         self.language.setObjectName("choice")
         for button in (self.button, self.language):
             button.setMinimumHeight(TARGET + 4)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)  # a low window takes nothing from it
         self._names: list[str] = []  # of the languages that the words go to
+        self._once = False           # only the next reply goes there
         self._limit = CHAT_LIMIT
         self._rows = 0
         self._typing = False
@@ -1308,14 +1346,21 @@ class ReplyBar(QFrame):
         self._arrange()
         self._changed()
         QWidget.setTabOrder(self.edit, self.button)
-        QWidget.setTabOrder(self.button, self.language)
+        QWidget.setTabOrder(self.button, self.phrases)
+        QWidget.setTabOrder(self.phrases, self.language)
 
-    def set_languages(self, names: list[str]) -> None:
-        """Show what happens to the words. Without names they are sent as they are."""
-        self._names = names
+    def set_languages(self, names: list[str], once: bool = False, broken: bool = False) -> None:
+        """Show what happens to the words. Without names they are sent as they are.
+
+        `once`: only the next reply goes there. `broken`: VRChat does not show these letters well.
+        """
+        self._names, self._once = names, once
+        self.edit.setPlaceholderText("VRChat may break these letters" if once and broken else
+                                     f"Reply in {names[0]}" if once else "Type a reply")
         count = max(len(names), 1)
         self._limit = (CHAT_LIMIT - 3 * (count - 1)) // count  # each one after the first needs a new row and brackets
-        self.language.setAccessibleName(f"To {' + '.join(names)}" if names else "Translate: off")
+        self.language.setAccessibleName((f"To {' + '.join(names)}" if names else "Translate: off")
+                                        + ", only the next reply. Press to cancel" * once)
         self._arrange()
         self._changed()
 
@@ -1327,14 +1372,17 @@ class ReplyBar(QFrame):
         room, gap = self.width() - 22, self._box.horizontalSpacing()
         choice, others = f"To {self._names[0]}" if self._names else "Translate: off", self._names[1:]
         # Two rows, so that the longest names fit.
-        self.language.setText(choice + ("\n+ " + " + ".join(others) if others else ""))
+        self.language.setText(choice + ("\nOnce  ·  Cancel" if self._once else
+                                        "\n+ " + " + ".join(others) if others else ""))
         if len(others) > 1 and self.language.sizeHint().width() > room - gap - width("Send", 17) - 66:
             self.language.setText(f"{choice}\n+ {len(others)} languages")
         language, send = self.language.sizeHint().width(), width("Send to VRChat", 17) + 66  # icon, padding, border
         counter = width(self.BEFORE if self._names else "Will be split", 16) + 4
         together = language + send + counter + 2 * gap
-        rows = 1 if room - together - gap >= 340 else 2 if room >= together else 3
-        short = rows == 3 and room < language + send + gap
+        spare = room - together - 2 * gap - self.phrases.sizeHint().width()
+        saved = width("Send to VRChat", 17) - width("Send", 17)
+        rows = 1 if spare + saved >= 300 else 2 if room >= together else 3
+        short = rows == 1 and spare < 300 or rows == 3 and room < language + send + gap
         self.button.setText("Send" if short else "Send to VRChat")
         self.counter.setMinimumWidth(counter if self._names else 0)
         if rows == self._rows:
@@ -1344,7 +1392,7 @@ class ReplyBar(QFrame):
         places = {1: ((0, 1, 1), (0, 0, 1), (0, 2, 1), (0, 3, 1)),   # row, column, columns of each part
                   2: ((0, 0, 3), (1, 0, 1), (1, 1, 1), (1, 2, 1)),
                   3: ((0, 0, 2), (2, 0, 1), (1, 0, 2), (2, 1, 1))}[rows]
-        for widget, (row, column, columns) in zip((self.edit, self.language, self.counter, self.button), places):
+        for widget, (row, column, columns) in zip((self._words, self.language, self.counter, self.button), places):
             self._box.removeWidget(widget)
             self._box.addWidget(widget, row, column, 1, columns)
         for column in range(4):
@@ -1411,9 +1459,9 @@ class Row(QAbstractButton):
 
     def __init__(self, kind: str, title: str, note: str = "", emoji: str = "", warning: bool = False) -> None:
         super().__init__()
-        self.kind = kind  # "switch", "choice" or "link"
+        self.kind = kind  # "switch", "choice", "link" or "send", a button that sends its title
         self.title, self.note, self.emoji, self.warning = title, note, emoji, warning
-        self.setCheckable(kind != "link")
+        self.setCheckable(kind in ("switch", "choice"))
         self.setAccessibleName(title)
         self.setAccessibleDescription(note)
         policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
@@ -1441,7 +1489,7 @@ class Row(QAbstractButton):
 
     def _sides(self) -> tuple[int, int]:
         left = self.PAD + (40 if self.emoji else 0) + (40 if self.kind == "choice" else 0)
-        return left, self.PAD + {"switch": 112, "choice": 0, "link": 34}[self.kind]
+        return left, self.PAD + {"switch": 112, "choice": 0, "link": 34, "send": 34}[self.kind]
 
     def hasHeightForWidth(self) -> bool:
         return True
@@ -1466,10 +1514,12 @@ class Row(QAbstractButton):
             painter.setOpacity(0.45)
         frame = QRectF(self.rect()).adjusted(2, 2, -2, -2)
         chosen = self.kind == "choice" and self.isChecked()
-        if chosen or self.isDown() or self.hasFocus():
+        solid = self.kind == "send"  # it looks like a button, because it is not a way to another page
+        if chosen or solid or self.isDown() or self.hasFocus():
             edge = QColor(ACCENT) if chosen or self.hasFocus() else QColor(RAISED)
             painter.setPen(QPen(edge, 2))
-            painter.setBrush(QColor(RAISED) if chosen or self.isDown() else Qt.BrushStyle.NoBrush)
+            painter.setBrush(QColor(BORDER) if solid and self.isDown() else
+                             QColor(RAISED) if chosen or solid or self.isDown() else Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(frame, 12, 12)
 
         left, right = self._sides()
@@ -1494,9 +1544,10 @@ class Row(QAbstractButton):
         elif self.kind == "choice":
             self._paint_choice(painter)
         else:
-            painter.setPen(QColor(DIM))
+            painter.setPen(QColor(ACCENT if solid else DIM))
             painter.setFont(_icon_font(20))
-            painter.drawText(QRect(self.width() - self.PAD - 20, 0, 24, self.height()), middle, ICONS["next"])
+            painter.drawText(QRect(self.width() - self.PAD - 20, 0, 24, self.height()), middle,
+                             ICONS["send" if solid else "next"])
         painter.end()
 
     def _paint_switch(self, painter: QPainter) -> None:
@@ -1765,6 +1816,109 @@ class RepliesPage(Page):
         """Why the replies are not translated now, or "" when all is well."""
         self.translator.set_note(notice)
         self.translator_box.parentWidget().setVisible(bool(notice))
+
+
+class PhrasesPage(Page):
+    """Ready sentences: one press sends one. "Change" turns them into boxes to write in."""
+
+    send = Signal(str)
+    changed = Signal(object)  # the new list
+
+    def __init__(self) -> None:
+        super().__init__("Phrases")
+        self.change = _button("Change", "edit")
+        self.change.clicked.connect(lambda: self.finish_changes() if self.editing else self._edit())
+        self.header_box.addWidget(self.change)
+        self.where = _label("", "note", wrap=True)
+        self.column.addWidget(self.where)
+        self.rows: list[Row] = []
+        self.boxes: list[QLineEdit] = []  # while the person changes the sentences
+        self.deletes: list[QPushButton] = []
+        self.editing = False
+        self._phrases: list[str] = []
+        self._to = ""
+        self._part = QWidget()
+        self.column.addWidget(self._part)
+        self.add = _button("Add a phrase", "plus")
+        self.add.clicked.connect(lambda: self._edit([*self._typed(), ""]))
+        self.column.addWidget(self.add)
+        self.finish()
+
+    def open(self, phrases: list[str], names: list[str]) -> None:
+        """`names`: the languages that they go to, none for the words as they are."""
+        self.editing, self._phrases = False, list(phrases)
+        self._to = f"in {' + '.join(names)}" if names else "as they stand here"
+        self._show()
+        self.area.verticalScrollBar().setValue(0)
+
+    def finish_changes(self) -> None:
+        """Keep what was written. Also when the person leaves the page or closes the program."""
+        if not self.editing:
+            return
+        QGuiApplication.inputMethod().commit()  # a Korean or Japanese word that is still being put together
+        new, self.editing = tidy_phrases(self._typed()), False
+        if new != self._phrases:
+            self._phrases = new
+            self.changed.emit(list(new))
+        self._show()
+
+    def _typed(self) -> list[str]:
+        return [box.text() for box in self.boxes] if self.editing else list(self._phrases)
+
+    def _edit(self, phrases: list[str] | None = None) -> None:
+        phrases = self._typed() if phrases is None else phrases
+        self.editing = True
+        self._show(phrases or [""])
+        if self.boxes and not self.boxes[-1].text():
+            self.boxes[-1].setFocus()
+            QTimer.singleShot(0, lambda: self.area.verticalScrollBar().setValue(self.area.verticalScrollBar().maximum()))
+
+    def _show(self, phrases: Sequence[str] = ()) -> None:
+        """Make the list new: buttons that send, or boxes with these words."""
+        old, self._part = self._part, QWidget()
+        self.rows, self.boxes, self.deletes = [], [], []
+        if self.editing:
+            box = QGridLayout(self._part)
+            box.setContentsMargins(0, 0, 0, 0)
+            box.setSpacing(8)
+            for number, phrase in enumerate(phrases):
+                edit, delete = QLineEdit(phrase), _button("Delete", "clear")
+                edit.setMaxLength(PHRASE_LETTERS)
+                edit.setPlaceholderText("Write a sentence")
+                edit.setAccessibleName(f"Phrase {number + 1}")
+                edit.setCursorPosition(0)
+                edit.returnPressed.connect(self.finish_changes)
+                delete.setAccessibleName(f"Delete phrase {number + 1}")
+                delete.clicked.connect(lambda _=False, number=number: self._delete(number))
+                box.addWidget(edit, number, 0)
+                box.addWidget(delete, number, 1)
+                self.boxes.append(edit)
+                self.deletes.append(delete)
+        else:
+            self.rows = [Row("send", phrase) for phrase in self._phrases]
+            for row in self.rows:
+                row.clicked.connect(lambda _=False, phrase=row.title: self.send.emit(phrase))
+            box = QVBoxLayout(self._part)
+            box.setContentsMargins(0, 0, 0, 0)
+            box.addWidget(RowGrid(self.rows, 340))
+        self.column.replaceWidget(old, self._part)
+        old.hide()
+        old.deleteLater()  # not at once: the press on one of its buttons is still going on
+        self._drag.watch(self._part)
+        self.where.setText(
+            "Write your sentences. Short ones are best." if self.editing else
+            f"One press sends the sentence to VRChat. The words go out {self._to}." if self._phrases else
+            "No phrases. Press \"Add a phrase\" to write your own.")
+        self.change.setText("Done" if self.editing else "Change")
+        self.change.setAccessibleName(self.change.text())
+        _set_button_icon(self.change, "check" if self.editing else "edit")
+        self.change.setVisible(self.editing or bool(self._phrases))
+        self.add.setVisible(len(self.boxes if self.editing else self._phrases) < MAX_PHRASES)
+
+    def _delete(self, number: int) -> None:
+        phrases = self._typed()
+        del phrases[number]
+        self._show(phrases)
 
 
 class NotesPage(Page):
@@ -2670,6 +2824,8 @@ class CaptionWindow(QWidget):
     settings_changed = Signal(object)
     repair_requested = Signal()
     say = Signal(int, str)       # number of the reply, for show_reply_news
+    say_in = Signal(int, str, str)  # the same, only in this language
+    reply_in = Signal(str)       # the next reply goes to this language, "": the usual ones
     typing = Signal(bool)
     paused = Signal(bool)
     microphone = Signal(bool)    # the person turned it on or off
@@ -2698,6 +2854,7 @@ class CaptionWindow(QWidget):
         self._live_busy = False               # live translation pauses
         self._mic = ("waiting", "")           # what the microphone said last
         self._replies = 0                 # how many were typed
+        self._reply_in = ""               # code of the language for the next reply only
         self._openers: dict[QWidget, QWidget] = {}  # where Back leads to, for pages that open from several places
         self._update = _Update()
         self._offer = self._update        # the newest version that was found
@@ -2771,12 +2928,13 @@ class CaptionWindow(QWidget):
         self.reply_language_pages = {
             name: LanguagePage(CAPTION_LANGUAGES, title, first="en", note="", not_well=ARABIC_LETTERS)
             for (_, name), title in zip(REPLY_CHOICES, ("Translate to", "Second language", "Third language"))}
+        self.phrases_page = PhrasesPage()
         self.notes_page = NotesPage()
         self.pages = QStackedWidget(self)
         for page in (main, self.settings_page, self.source_page, self.language_page, self.replies_page, self.notes_page,
                      *self.caption_language_pages.values(), *self.reply_language_pages.values(),
                      self.mic_page, self.own_language_page, self.typed_language_page, self.voice_page,
-                     self.find_voices_page):
+                     self.find_voices_page, self.phrases_page):
             self.pages.addWidget(page)
         self._main = main
         outer = QVBoxLayout(self)
@@ -2790,7 +2948,14 @@ class CaptionWindow(QWidget):
         self.speak.button.toggled.connect(self._set_microphone)
         self.reply.say.connect(self._send_reply)
         self.reply.typing.connect(self.typing)
-        self.reply.language.clicked.connect(lambda: self._open_over(self.replies_page))
+        self.reply.language.clicked.connect(
+            lambda: self._answer_in("") if self._reply_in else self._open_over(self.replies_page))
+        self.reply.phrases.clicked.connect(self._open_phrases)
+        self.view.can_answer = self._can_answer
+        self.view.answer_in.connect(self._answer_in)
+        self.phrases_page.send.connect(self._send_phrase)
+        self.phrases_page.changed.connect(lambda phrases: self._change("phrases", phrases))
+        self.phrases_page.back.connect(self._close_phrases)
         self.reply.arranged.connect(self._fit_bars)
         self.settings_page.back.connect(self._close_settings)
         self.settings_page.changed.connect(self._change_setting)
@@ -2901,7 +3066,7 @@ class CaptionWindow(QWidget):
     def _show_translation(self) -> None:
         """Keep file details in Settings, and always say what happens without the translator."""
         state, message = self._translation
-        replies = self.settings.replies_translated()
+        replies = bool(self._reply_codes())
         codes = self.settings.caption_languages()
         if not self.settings.captions:
             codes = ["en"]  # nothing to translate
@@ -3120,10 +3285,50 @@ class CaptionWindow(QWidget):
 
     def _send_reply(self, text: str) -> None:
         self._replies += 1
-        waits = self.settings.replies_translated()
+        waits = self._reply_in or self.settings.replies_translated()
         self.view.add_reply(Reply(self._replies, text, sent="" if waits else text))
         self.view.follow()
-        self.say.emit(self._replies, text)  # the answers come back through show_reply_news
+        # The answers come back through show_reply_news.
+        if self._reply_in:
+            self.say_in.emit(self._replies, text, self._reply_in)
+            self._answer_in("")
+        else:
+            self.say.emit(self._replies, text)
+
+    def _can_answer(self, name: str) -> str:
+        """The code for "Reply in ...", or "" when that would change nothing."""
+        code, settings = code_of(name), self.settings
+        usual = settings.reply_languages() or [settings.voice_language]
+        return code if settings.vrchat and code and usual != [code] else ""
+
+    def _answer_in(self, code: str) -> None:
+        """Only the next reply goes to this language. "" takes that back."""
+        self._reply_in = code
+        if code and self._translation[0] == "off":
+            self._translation = ("checking", "")
+        self._show_reply_languages()
+        self.reply_in.emit(code)  # the translator can start now
+        self._show_translation()
+        if code:
+            self.reply.edit.setFocus()
+
+    def _reply_codes(self) -> list[str]:
+        return [self._reply_in] if self._reply_in else self.settings.reply_languages()
+
+    def _show_reply_languages(self) -> None:
+        self.reply.set_languages(_names(self._reply_codes()), bool(self._reply_in), self._reply_in in ARABIC_LETTERS)
+
+    def _open_phrases(self) -> None:
+        self.phrases_page.open(self.settings.phrases, _names(self._reply_codes()))
+        self.pages.setCurrentWidget(self.phrases_page)
+
+    def _send_phrase(self, text: str) -> None:
+        self.pages.setCurrentWidget(self._main)  # the person sees what happens to it
+        self._send_reply(text)
+
+    def _close_phrases(self) -> None:
+        self.phrases_page.finish_changes()
+        self.pages.setCurrentWidget(self._main)
 
     def _change_replies(self, name: str, value: object) -> None:
         self._change(name, value)
@@ -3353,6 +3558,8 @@ class CaptionWindow(QWidget):
         row = self.settings_page.switches.get(name)
         stay = self._stay_at(row) if row else None
         setattr(self.settings, name, value)
+        if self._reply_in and not self.settings.vrchat:
+            self._answer_in("")
         if self.settings.needs_translator() and not needed:
             self._translation = ("checking", "")
         self._show_translation()
@@ -3377,7 +3584,7 @@ class CaptionWindow(QWidget):
         self.setMinimumHeight(440 + (90 if speaks else 0))  # one row more, and warnings must still fit
         self._show_status()
         self.reply.setVisible(self.settings.vrchat)
-        self.reply.set_languages(_names(self.settings.reply_languages()))
+        self._show_reply_languages()
         self.replies_page.refresh(self.settings)
         self._show_links()
         self._keep_on_top(self.settings.on_top)
@@ -3435,5 +3642,6 @@ class CaptionWindow(QWidget):
         area = self.normalGeometry() if self.isMaximized() or self.isMinimized() else self.geometry()
         if area.isValid():
             self.settings.geometry = [area.x(), area.y(), area.width(), area.height()]
+        self.phrases_page.finish_changes()
         self.closing.emit()
         event.accept()

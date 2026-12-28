@@ -1162,13 +1162,15 @@ class ReplyLanguages(WindowCase):
                     self.assertEqual(bar.language.accessibleName(), whole)
                     if bar.language.text() != whole.replace(" + ", "\n+ ", 1):
                         self.assertEqual((bar.language.text(), codes), (f"To {names[0]}\n+ 2 languages", longest))
-                    parts = (bar.language, bar.edit, bar.counter, bar.button)
+                    parts = (bar.language, bar._words, bar.counter, bar.button)
                     for part in parts:
-                        self.assertGreaterEqual(part.width(), 1 if part is bar.edit else part.sizeHint().width(), width)
+                        self.assertGreaterEqual(part.width(), 1 if part is bar._words else part.sizeHint().width(), width)
                         self.assertTrue(bar.rect().contains(part.geometry()), (width, part.accessibleName()))
                         for other in parts:
                             self.assertTrue(part is other or not part.geometry().intersects(other.geometry()), width)
-                    self.assertGreaterEqual(bar.edit.width(), 340)
+                    self.assertGreaterEqual(bar.phrases.width(), bar.phrases.sizeHint().width())
+                    self.assertFalse(bar.phrases.geometry().intersects(bar.edit.geometry()))
+                    self.assertGreaterEqual(bar.edit.width(), 230 if width < 500 else 290)
                     self.assertGreaterEqual(bar.geometry().bottom(), w.height() - 1)
                     self.assertLessEqual(bar.geometry().bottom(), w.height())
 

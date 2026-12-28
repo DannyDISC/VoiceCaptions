@@ -27,7 +27,7 @@ import onnxruntime  # after PySide6, which brings the Visual C++ files that it n
 from . import __version__, ai_voice, engines, found_voice, pc, translation_files
 from .audio import AudioCapture, list_microphones, list_sources
 from .events import AiVoiceState, Caption, FoundVoice, FoundVoices, Reply, SoundEvent, Spoken, VoiceState
-from .languages import CAPTION_LANGUAGES, WINDOWS_LANGUAGES
+from .languages import CAPTION_LANGUAGES, WINDOWS_LANGUAGES, code_of
 from .live import LiveTranslation
 from .mic import Microphone
 from .settings import Settings
@@ -92,9 +92,6 @@ class Bridge(QObject):
     ai_voice = Signal(object)      # AiVoiceState
     found_voices = Signal(object)  # FoundVoices
     spoken = Signal(str)           # a finished sentence of the person who uses this program
-
-
-_CODES = {name: code for code, name in CAPTION_LANGUAGES.items()}   # Whisper has the same names
 
 
 class _Words:
@@ -296,6 +293,8 @@ class Controller:
 
         # Typed replies come from the window, their answers from the translator and the time limit from a
         # timer. While this lock is held, nothing waits, no signal is sent and the translator is not called.
+        self._reply_in = ""      # "Reply in Korean" was pressed, and that reply was not sent yet
+        self._borrowed = False   # the translator runs only for such a reply
         self._reply_lock = threading.Lock()
         self._replies: deque[_Typed] = deque()  # in the order in which they were typed
         self._handed: deque[_Typed] = deque(maxlen=100)  # the last ones that the chatbox got. It can still hold them
@@ -349,6 +348,7 @@ class Controller:
         can_speak = s.speak and s.vrchat
         speaks = can_speak and self._mic_on
         translator = s.needs_translator(hears or s.captions and self._translation_status[0] == "downloading")
+        translator = translator or s.vrchat and self._borrowed
         return _Needs(hears, speaks, hears or speaks or can_speak and self._warm, translator)
 
     def _fit(self, before: _Needs) -> None:
@@ -558,7 +558,7 @@ class Controller:
         """The person said this. The window sends it back through `say`, or puts it into the reply box first."""
         s, microphone = self.settings, self._microphone
         name = microphone.language if microphone else ""
-        code = s.mic_language if s.mic_language != "auto" else _CODES.get(name, "")
+        code = s.mic_language if s.mic_language != "auto" else code_of(name)
         self._said.append((text, code))
         self.bridge.spoken.emit(text)
 
@@ -1153,13 +1153,23 @@ class Controller:
 
     # From the window
 
-    def say(self, id: int, text: str) -> None:
-        """Send typed words, translated when the person wants that. Returns at once, bridge.reply tells the rest."""
+    def reply_in(self, code: str) -> None:
+        """The next reply goes to this language, so the translator must run. "": it was sent, or the person changed
+        their mind. The translator stays a little longer, see rest()."""
+        before, self._reply_in = self._needs(), code
+        self._borrowed = self._borrowed or bool(code)
+        self._fit(before)
+
+    def say(self, id: int, text: str, only: str = "") -> None:
+        """Send typed words, translated when the person wants that. Returns at once, bridge.reply tells the rest.
+
+        `only`: the language of this one reply, in place of the chosen ones.
+        """
         s = self.settings
         if not s.vrchat:
             self.bridge.reply.emit(Reply(id, text, text, delivered=False))
             return
-        codes = s.reply_languages()
+        codes = [only] if only else s.reply_languages()
         reply = _Typed(id, text, codes)
         if codes:
             self.bridge.reply.emit(Reply(id, text))  # first: another thread can have the next news at any moment
@@ -1294,6 +1304,8 @@ class Controller:
         before = self._needs()
         self._resting = self.paused
         self._warm = self._mic_on
+        if not self._reply_in and self._translation_status[0] != "downloading":
+            self._borrowed = False
         self._fit(before)
 
 
@@ -1400,6 +1412,8 @@ def main(root: Path) -> int:
     window.settings_changed.connect(changed)
     window.repair_requested.connect(controller.repair_translation)
     window.say.connect(controller.say)
+    window.say_in.connect(controller.say)
+    window.reply_in.connect(controller.reply_in)
     window.typing.connect(controller.typing)
     window.paused.connect(controller.set_paused)
     window.microphone.connect(controller.set_microphone)
@@ -1414,7 +1428,7 @@ def main(root: Path) -> int:
     window.open_link.connect(lambda link: QDesktopServices.openUrl(QUrl(link)))
     rest = QTimer(window, interval=REST_AFTER, singleShot=True)
     rest.timeout.connect(controller.rest)
-    for signal in (window.paused, window.microphone):
+    for signal in (window.paused, window.microphone, window.reply_in):
         signal.connect(lambda _on: rest.start())
 
     started = QTimer(window, interval=STARTED_AFTER, singleShot=True)

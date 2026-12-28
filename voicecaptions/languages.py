@@ -33,6 +33,16 @@ CAPTION_LANGUAGES = {
     "gd": "Scottish Gaelic", "ne": "Nepali",
 }
 
+# Languages that have another name in the speech AI. People mostly write the last two in Cyrillic letters.
+_HEARD = {"Tagalog": "tl", "Nynorsk": "nn", "Kazakh": "kk-Cyrl", "Mongolian": "mn-Cyrl"}
+_CODES = {name: code for code, name in CAPTION_LANGUAGES.items()} | _HEARD
+
+
+def code_of(name: str) -> str:
+    """The code of a language that the speech AI heard, "German". "" when the translator does not know it."""
+    return _CODES.get(name, "")
+
+
 # The translator writes these in Arabic letters. VRChat shows such letters broken.
 ARABIC_LETTERS = frozenset(("ar", "fa", "ur", "ug", "sd", "ps", "ckb", "kk"))
 

@@ -17,6 +17,18 @@ REPLY_CHOICES = (("reply_translate", "reply_language"), ("reply_second", "reply_
                  ("reply_third", "reply_third_language"))
 
 
+MAX_PHRASES = 12
+PHRASE_LETTERS = 144    # one message in VRChat
+PHRASES = ("I am deaf. I read captions.", "Please say it again, slowly.", "One person at a time, please.",
+           "Wait, I am typing.", "Thank you!", "I will be right back.")
+
+
+def tidy_phrases(phrases: list[str]) -> list[str]:
+    """Each one in one row, none empty, twice or too long for a message."""
+    rows = (" ".join(phrase.split())[:PHRASE_LETTERS].strip() for phrase in phrases)
+    return list(dict.fromkeys(filter(None, rows)))[:MAX_PHRASES]
+
+
 VR_PLACES = ("face", "left", "right", "room")
 VR_LIMITS = {"vr_size": (40, 250), "vr_distance": (50, 400), "vr_height": (-100, 100), "vr_opacity": (30, 100)}
 
@@ -60,6 +72,9 @@ class Settings:
     reply_second_language: str = "en"
     reply_third: bool = False        # and a third one; only together with the second
     reply_third_language: str = ""   # "" = not chosen yet
+
+    # Sentences that one press sends. They are never in the log
+    phrases: list[str] = field(default_factory=lambda: list(PHRASES))
 
     # Speaking instead of typing. The microphone itself is always off when the program starts
     speak: bool = False              # show the microphone button
@@ -154,6 +169,7 @@ class Settings:
             settings.vr_place = "face"
         for name, (low, high) in VR_LIMITS.items():
             setattr(settings, name, min(max(getattr(settings, name), low), high))
+        settings.phrases = tidy_phrases(settings.phrases)
         if len(settings.geometry) not in (0, 4):
             settings.geometry = []
         if not 1 <= settings.vrchat_port <= 65535:

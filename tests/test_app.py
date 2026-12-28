@@ -675,6 +675,8 @@ class FakeWindow(QObject):
     settings_changed = Signal(object)
     repair_requested = Signal()
     say = Signal(int, str)
+    say_in = Signal(int, str, str)
+    reply_in = Signal(str)
     typing = Signal(bool)
     paused = Signal(bool)
     microphone = Signal(bool)
