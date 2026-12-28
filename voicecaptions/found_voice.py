@@ -26,7 +26,7 @@ from pathlib import Path
 import numpy as np
 
 from . import translation_files as files
-from .ai_voice import GOOD, POOR, SAMPLES, Check, Unusable, guarded, judge
+from .ai_voice import _TAG, GOOD, POOR, SAMPLES, Check, Unusable, guarded, judge
 from .events import FoundVoice, Voice
 from .languages import CAPTION_LANGUAGES
 from .speech import _TiedProcesses
@@ -35,7 +35,7 @@ log = logging.getLogger("voicecaptions.found_voice")
 
 KIND = "found voice"        # Voice.ai
 _SITE = "https://huggingface.co"
-_LIST = f"{_SITE}/api/models?filter=vits&filter=onnx&limit=1000&full=true"
+_LIST = f"{_SITE}/api/models?filter=vits&filter=onnx&limit=1000&full=true&sort=downloads&direction=-1"
 _MODEL = "onnx/model.onnx"
 _NEEDED = {_MODEL, "config.json", "tokenizer_config.json", "vocab.json"}
 _ID = re.compile(r"[A-Za-z0-9][\w.-]{0,95}/[A-Za-z0-9][\w.-]{0,95}(?<!\.)", re.ASCII)
@@ -52,6 +52,9 @@ _CODES = dict(pair.split(":") for pair in """afr:af amh:am ara:ar arb:ar asm:as 
     sqi:sq srp:sr sun:su swe:sv swh:sw swa:sw tam:ta tat:tt tel:te tgk:tg tgl:tl tha:th tuk:tk tur:tr uig:ug ukr:uk
     urd:ur uzb:uz vie:vi war:war yid:yi zlm:ms msa:ms""".split())
 _FILLING = {"mms", "tts", "vits", "onnx", "finetuned", "monospeaker", "model", "voice", "webgpu", "traxlate", "cyrl"}
+_MEMORY = 3 * 1024 ** 3     # bytes for the process of a voice. A good one needs 0.2 GB
+_APOSTROPHES = dict.fromkeys(map(ord, "’‘ʼ`´"), "'")
+_DASHES = dict.fromkeys(map(ord, "-‐‑–—_/"), " ")
 _END = re.compile(r"(?<=[.!?…。！？؟।])\s*")
 
 _offered: dict[str, FoundVoice] = {}        # only these can be downloaded: the person saw their size and licence
@@ -62,7 +65,7 @@ _offered: dict[str, FoundVoice] = {}        # only these can be downloaded: the 
 def _json(address: str, most: int = 3_000_000) -> dict | list:
     request = urllib.request.Request(address, headers={"User-Agent": "VoiceCaptions-setup/1.0"})
     try:
-        with urllib.request.build_opener(files._HTTPS()).open(request, timeout=20) as reply:
+        with urllib.request.build_opener(files._HTTPS()).open(request, timeout=8) as reply:
             data = reply.read(most + 1)
     except urllib.error.HTTPError as error:
         raise files._Problem("Hugging Face is busy. Wait 5 minutes." if error.code == 429 else
@@ -125,8 +128,9 @@ def _look(entry: dict, stop: threading.Event) -> FoundVoice | None:
     try:
         said = str(_settings(id, revision)[1].get("language") or "")
         said, _, script = said.partition("-script_")
+        script = script or ("cyrillic" if "cyrl" in id.lower() else "")
         code = _language(entry, said)
-        if not code:
+        if not code or stop.is_set():
             return None
         parts = _json(f"{_SITE}/api/models/{id}/revision/{revision}?blobs=true")["siblings"]
         part = next(part for part in parts if part["rfilename"] == _MODEL)
@@ -150,7 +154,9 @@ def search(stop: threading.Event) -> list[FoundVoice]:
                 return _look(entry, stop)
             except (files._Problem, OSError, http.client.HTTPException) as error:
                 problems.append(error)
-                return None
+            except Exception as error:      # one strange repository must not hide all the others
+                log.info("a voice was left out: %s", type(error).__name__)
+            return None
         with ThreadPoolExecutor(8, "voice-search") as pool:
             found = [voice for voice in pool.map(look, entries) if voice]
     except (OSError, http.client.HTTPException) as error:       # URLError is an OSError
@@ -179,8 +185,8 @@ def _folder(root: Path, key: str) -> Path:
     return root / "models" / "voices" / id.replace("/", "--")
 
 
-def _about(folder: Path) -> tuple[FoundVoice, dict]:
-    about = json.loads((folder / "about.json").read_text(encoding="utf-8"))
+def _about(folder: Path, name: str = "about.json") -> tuple[FoundVoice, dict]:
+    about = json.loads((folder / name).read_text(encoding="utf-8"))
     voice = FoundVoice(**about.pop("voice"))
     if _folder(folder.parents[2], voice.id) != folder or voice.code not in CAPTION_LANGUAGES:
         raise ValueError("this file belongs to another voice")
@@ -205,7 +211,7 @@ def installed(root: Path, key: str) -> bool:
 
 
 def voices(root: Path) -> list[Voice]:
-    return [Voice(voice.id, voice.title, voice.code, False, KIND) for voice in here(root)]
+    return [Voice(voice.id, voice.title, _TAG.get(voice.code, voice.code), False, KIND) for voice in here(root)]
 
 
 def remove(root: Path, key: str) -> None:
@@ -235,21 +241,30 @@ def download(root: Path, key: str, status: Callable[[str, str], None], stop: thr
         status("checking", "Trying the voice, without sound.")
         about = {"voice": asdict(voice), "letters": table, "rate": int(config["sampling_rate"]),
                  "blank": letters.get("add_blank") is not False}
-        files._part(folder / "about.json").write_text(json.dumps(about, ensure_ascii=False), encoding="utf-8")
-        files._part(folder / "about.json").replace(folder / "about.json")
-        speaker = Speaker(root, key)
+        untried = files._part(folder / "about.json")
+        untried.write_text(json.dumps(about), encoding="utf-8")
+        files._check(stop)
+        speaker = Speaker(root, key, about=untried.name)
         try:
-            files._check(stop)
             speaker.try_out()
-        except Unusable:
+        except _Bad:
+            speaker.stop()
             remove(root, key)
             raise files._Problem("This voice does not work in this program, so it was deleted.") from None
+        except Unusable:        # perhaps a busy PC. The model stays, so the next try needs no download
+            raise files._Problem("The voice could not be tried now.") from None
         finally:
             speaker.stop()
+        files._check(stop)
+        untried.replace(folder / "about.json")
     return guarded(work, status, stop)
 
 
 # ---- Speaking ------------------------------------------------------------------------------------
+
+class _Bad(Unusable):
+    """It is the voice itself, so another try does not help."""
+
 
 class Speaker:
     """One found voice, in its own process. The same methods as AiVoice."""
@@ -260,14 +275,15 @@ class Speaker:
     _CODE = ("import sys; sys.path[:0] = sys.argv[1:3]; from voicecaptions import voice_process; "
              "voice_process.main(sys.argv[3])")
 
-    def __init__(self, root: Path, key: str, safe: bool = False) -> None:
+    def __init__(self, root: Path, key: str, safe: bool = False, *, about: str = "about.json") -> None:
         self.key = key
+        self.left_out: list[str] = []       # signs of the last words that the voice does not know
         folder = _folder(root, key)
         self._command = [sys.executable, "-I", "-c", self._CODE, str(root / "libs"), str(root), str(folder / "model.onnx")]
         try:
-            self._voice, about = _about(folder)
-            self._letters: dict[str, int] = about["letters"]
-            self._rate, self._blank = int(about["rate"]), bool(about["blank"])
+            self._voice, more = _about(folder, about)
+            self._letters: dict[str, int] = more["letters"]
+            self._rate, self._blank = int(more["rate"]), bool(more["blank"])
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             self._letters = {}
         self._process: subprocess.Popen | None = None
@@ -285,7 +301,7 @@ class Speaker:
             return
         self.stop()
         try:
-            self._job = _TiedProcesses()
+            self._job = _TiedProcesses(_MEMORY)
             self._process = subprocess.Popen(
                 self._command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 creationflags=subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS)
@@ -335,16 +351,24 @@ class Speaker:
 
     def _numbers(self, text: str) -> list[int]:
         """The letters as the voice knows them. Unusable when it does not know them."""
+        # The same letter can be written in two ways, with one sign or with two. Each voice knows its own way.
+        forms = [unicodedata.normalize(form, text.lower()) for form in ("NFC", "NFD")]
+        text = min(text.lower(), *forms, key=lambda form: sum(letter not in self._letters for letter in form))
+        text = text.translate({sign: plain for signs in (_APOSTROPHES, _DASHES) for sign, plain in signs.items()
+                               if chr(sign) not in self._letters})
         numbers, known, unknown = [], 0, 0
-        for letter in unicodedata.normalize("NFC", text).lower():
+        for letter in text:
             plain = letter if letter in self._letters else unicodedata.normalize("NFD", letter)[0]     # "é" as "e"
+            word = unicodedata.category(letter)[0] in "LM"
             if plain in self._letters:
                 numbers.append(self._letters[plain])
-                known += plain.isalpha()
-            elif letter.isalpha():
-                unknown += 1
+                known += word
+            else:
+                unknown += word
+                if (word or unicodedata.category(letter) in ("Sc", "Sm") or letter in "%&@#") and letter not in self.left_out:
+                    self.left_out.append(letter)
         if unknown * 10 > known or not known:
-            raise Unusable("it does not know these letters")
+            raise _Bad("letters")
         return [number for pair in ((0, number) for number in numbers) for number in pair] + [0] if self._blank else numbers
 
     def _say(self, numbers: list[int]) -> np.ndarray:
@@ -362,11 +386,12 @@ class Speaker:
         numbers = self._numbers(sentence(self._voice.code) or "".join(self._letters)[:60])
         sound = self._say(numbers)
         if not self._rate // 2 < len(sound) < 40 * self._rate or np.abs(sound).max() < 0.02:
-            raise Unusable("no sound came")
+            raise _Bad("no sound came")
 
     def speak(self, text: str, voice_id: str, check: Check, slow: bool = False) -> tuple[np.ndarray, int]:
         """The sound of these words. A try takes less than half a second, so the best of a few counts."""
-        if any(letter.isdigit() for letter in text):
+        self.left_out.clear()
+        if any(unicodedata.category(letter)[0] == "N" for letter in text):
             raise Unusable("numbers")       # they would be left out without a word
         parts = [""]
         for part in _END.split(text):       # the voice does not know a full stop, and very short parts are not clear
@@ -378,6 +403,8 @@ class Speaker:
         # Spaces around a short word help. These voices were made from long sentences.
         short = sum(map(str.isalpha, text)) <= 12
         numbers = [self._numbers(f"  {part.strip()}  " if short else part.strip()) for part in parts]
+        if not sentence(self._voice.code):      # we did not test whether the speech AI can write this language down
+            check = lambda *_: None  # noqa: E731
         pause = np.zeros(self._rate // 4, np.float32)
         best: tuple[float, np.ndarray] | None = None
         for _ in range(6 if short else 3):

@@ -74,5 +74,7 @@ def voices_for(code: str, voices: Sequence[Voice]) -> list[Voice]:
 
 
 def choose(code: str, voices: Sequence[Voice], chosen: Sequence[str]) -> Voice | None:
+    """The voice that was chosen last, else the first one."""
     fitting = voices_for(code, voices)
-    return next((voice for voice in fitting if voice.id in chosen), fitting[0] if fitting else None)
+    mine = [voice for voice in fitting if voice.id in chosen]
+    return max(mine, key=lambda voice: chosen.index(voice.id)) if mine else fitting[0] if fitting else None

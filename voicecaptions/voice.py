@@ -404,6 +404,10 @@ class TypedVoice:
         if changed:
             self.wake()
 
+    def uses(self, key: str) -> bool:
+        """Whether this AI or found voice is loaded, so that its files are in use."""
+        return (ai := self._ai) is not None and ai.key == key
+
     def typing(self) -> None:
         """Words will come soon, and an AI voice that rests needs some seconds to start."""
         if (ai := self._ai) and not ai.runs:
@@ -613,10 +617,12 @@ class TypedVoice:
         try:
             voice, sound, rate = self._make(voice, job.code, text)
         except ai_voice.Unusable as error:
-            if str(error) == "numbers":
-                return Spoken(job.id, "problem", "Not spoken: this voice cannot read numbers. Write them as words, or choose "
-                                                 "another voice.")
+            if str(error) in ("numbers", "letters"):
+                return Spoken(job.id, "problem", f"Not spoken: this voice cannot read these {error}. " + (
+                    "Write them as words, or choose another voice." if str(error) == "numbers" else "Choose another voice."))
             return Spoken(job.id, "problem", "Not spoken: the AI voice could not say this clearly. Try other words.")
+        if voice.ai == found_voice.KIND:    # it knows its own letters best
+            strange = list(self._ai.left_out)
         sound = fit(sound, rate)
         if sound is None:
             return Spoken(job.id, "problem", f"Not spoken: the {language} voice cannot read these letters."

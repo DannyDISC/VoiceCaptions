@@ -123,9 +123,13 @@ def download(root: Path, key: str, status: Callable[[str, str], None], stop: thr
 def guarded(work: Callable[[], None], status: Callable[[str, str], None], stop: threading.Event) -> bool:
     """One download after the other. Its problems become words for the person, without private paths."""
     try:
-        with _downloads:
-            files._check(stop)      # it can have waited for another one
+        while not _downloads.acquire(timeout=0.3):
+            files._check(stop)
+        try:
+            files._check(stop)
             work()
+        finally:
+            _downloads.release()
         status("ready", "")
         return True
     except files._Cancelled:
@@ -137,6 +141,9 @@ def guarded(work: Callable[[], None], status: Callable[[str, str], None], stop: 
         message = "Download interrupted. Check your internet connection."
     except (OSError, KeyError, zipfile.BadZipFile):
         message = "Cannot save the files. Check free space, and close other copies of Voice Captions."
+    except Exception as error:      # files of strangers can be broken in any way, and the button must not stay at "Stop"
+        log.warning("a download ended with %s", type(error).__name__)
+        message = "The download did not work."
     log.warning("the download of a voice did not work: %s", message)
     status("error", f"{message} Try again.")
     return False

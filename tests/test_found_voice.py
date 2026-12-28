@@ -8,6 +8,7 @@ import io
 import json
 import os
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -135,6 +136,18 @@ class SearchTest(unittest.TestCase):
             site.part.update(part)
             self.assertEqual(self.look(good, site=site), [], part)
 
+    def test_one_strange_repository_hides_no_other(self) -> None:
+        for error in (RecursionError, OverflowError, UnicodeError):
+            site = Site()
+
+            def strange(address, most=0, site=site, error=error):
+                if "/bad/" in address:
+                    raise error
+                return site(address)
+            site.entries = [entry("bad/mms-tts-deu"), entry("a/mms-tts-eng")]
+            with mock.patch.object(found_voice, "_json", strange):
+                self.assertEqual([voice.id for voice in found_voice.search(threading.Event())], ["hf:a/mms-tts-eng"])
+
     def test_problems_have_words(self) -> None:
         def broken(*_):
             raise error
@@ -205,11 +218,39 @@ class FilesTest(HereCase):
         self.assertEqual(found_voice.here(self.root), [])
 
     def test_a_voice_that_does_not_work_is_deleted(self) -> None:
-        for self.code in ("import sys; sys.exit(1)", STAND_IN.replace("9000", "0"), STAND_IN.replace("count * 2", "-1")):
+        self.code = STAND_IN.replace("9000", "0")
+        with self.assertLogs("voicecaptions.ai_voice", "WARNING"):
+            self.assertFalse(self.get())
+        self.assertIn("does not work in this program", self.told[-1][1])
+        self.assertFalse(self.folder.exists())
+
+    def test_a_busy_pc_does_not_delete_a_voice(self) -> None:
+        for self.code in ("import sys; sys.exit(1)", STAND_IN.replace("count * 2", "-1")):
             with self.assertLogs("voicecaptions.ai_voice", "WARNING"):
                 self.assertFalse(self.get())
-            self.assertIn("does not work in this program", self.told[-1][1])
-            self.assertFalse(self.folder.exists())
+            self.assertIn("could not be tried now", self.told[-1][1])
+            self.assertTrue((self.folder / "model.onnx").exists())
+            self.assertEqual(found_voice.here(self.root), [])
+        self.code = STAND_IN
+        with mock.patch.object(files, "_download", side_effect=AssertionError("not again")):
+            self.assertTrue(self.get(), self.told)
+
+    def test_stop_during_the_try(self) -> None:
+        with mock.patch.object(found_voice.Speaker, "try_out", lambda _: self.stop.set()):
+            self.assertFalse(self.get())
+        self.assertEqual(self.told[-1][0], "missing")
+        self.assertEqual(found_voice.here(self.root), [])
+
+    def test_strange_files_end_the_download(self) -> None:
+        with mock.patch.object(found_voice, "_settings", side_effect=RecursionError), self.assertLogs("voicecaptions.ai_voice", "WARNING"):
+            self.assertFalse(self.get())
+        self.assertEqual(self.told[-1][0], "error")
+
+    def test_a_download_that_waits_can_stop(self) -> None:
+        with ai_voice._downloads:
+            threading.Timer(0.1, self.stop.set).start()
+            self.assertFalse(self.get())
+        self.assertEqual(self.told[-1][0], "missing")
 
     def test_only_voices_that_the_person_saw(self) -> None:
         found_voice._offered.clear()
@@ -258,6 +299,17 @@ class SpeakerTest(HereCase):
         self.assertEqual(out.buffer.getvalue(), struct.pack("<ii3hi", 0, 6, 16383, -32767, 0, -1))
         self.assertEqual(session.run.call_args.args[1]["input_ids"].tolist(), [[0, 5, 0]])
 
+    def test_the_microsoft_files_come_from_our_folder(self) -> None:
+        """Not every PC has them in Windows."""
+        code = ("import sys; sys.path[:0] = sys.argv[1:3]; from voicecaptions import voice_process; import ctypes; "
+                "k = ctypes.WinDLL('kernel32'); k.GetModuleHandleW.restype = ctypes.c_void_p\n"
+                "for name in ('msvcp140.dll', 'msvcp140_1.dll'):\n"
+                "    path = ctypes.create_unicode_buffer(999); k.GetModuleFileNameW(ctypes.c_void_p(k.GetModuleHandleW(name)), path, 999)\n"
+                "    print(path.value)")
+        out = subprocess.run([sys.executable, "-I", "-c", code, str(ROOT / "libs"), str(ROOT)], capture_output=True, text=True,
+                             creationflags=subprocess.CREATE_NO_WINDOW).stdout.split("\n")
+        self.assertEqual([line.lower().count("pyside6") for line in out if line.strip()], [1, 1], out)
+
     def test_the_program_finds_its_parts(self) -> None:
         """The real process, with a file that is no voice: it must end by itself, not hang."""
         self.code = ("import sys; sys.path[:0] = sys.argv[1:3]; from voicecaptions import voice_process; "
@@ -273,6 +325,11 @@ class SpeakerTest(HereCase):
             return "".join(names[number] for number in self.speaker._numbers(words)[1::2])
         self.assertEqual(text("Hallo, WELT!"), "hallo welt")
         self.assertEqual(text("Käse im Café"), "käse im cafe")
+        self.assertEqual(text("scho\u0308n"), "schön")       # two signs for one letter
+        self.assertEqual(text("Wie geht’s – gut"), "wie geht's   gut")
+        self.assertEqual(self.speaker.left_out, [])
+        self.assertEqual(text("Hallo mein Freund, das ж kostet €"), "hallo mein freund das  kostet ")
+        self.assertEqual(self.speaker.left_out, ["ж", "€"])
         self.assertEqual(self.speaker._numbers("ab"), [0, LETTERS["a"], 0, LETTERS["b"], 0])
         for strange in ("Привет", "Hallo Привет", "...", ""):
             self.assertRaises(ai_voice.Unusable, self.speaker._numbers, strange)
@@ -285,7 +342,10 @@ class SpeakerTest(HereCase):
         tries = []
         self.assertRaisesRegex(ai_voice.Unusable, "clear", self.speaker.speak, "Hallo", self.KEY, lambda *_: tries.append(1) or "xyz")
         self.assertEqual(len(tries), 6)
-        self.assertRaisesRegex(ai_voice.Unusable, "numbers", self.speaker.speak, "Ich habe 3 Katzen", self.KEY, lambda *_: None)
+        for number in ("3", "½", "๓"):
+            self.assertRaisesRegex(ai_voice.Unusable, "numbers", self.speaker.speak, f"Ich habe {number} Katzen", self.KEY, lambda *_: None)
+        with mock.patch.object(found_voice, "sentence", return_value=""):       # a language that we did not test
+            self.speaker.speak("Hallo", self.KEY, lambda *_: "xyz")
 
     def test_sentences(self) -> None:
         said = []
@@ -339,7 +399,11 @@ class TypedTest(HereCase):
         self.assertTrue(wait_for(lambda: self.states[-1].ai == found_voice.Speaker.ready))
         self.assertRegex(self.end_of("Hallo Welt", "de").text, "^Spoken by MMS, 2 s")
         self.assertEqual(self.end_of("Hello you").text, "Spoken by George, 1 s")
-        self.assertIn("cannot read numbers", self.end_of("Ich habe 3 Katzen", "de").text)
+        self.assertIn("cannot read these numbers", self.end_of("Ich habe 3 Katzen", "de").text)
+        self.assertIn("cannot read these letters", self.end_of("Привет", "de").text)
+        self.assertRegex(self.end_of("Hallo meine liebe Welt ж", "de").text, "^Spoken by MMS, .*, but not these letters: ж$")
+        self.assertTrue(self.voice.uses(self.KEY))
+        self.assertFalse(self.voice.uses("hf:b/c"))
 
     def test_the_test_button(self) -> None:
         self.begin(voice_language="de")
@@ -358,6 +422,9 @@ class TypedTest(HereCase):
         windows = [Voice("k", "Katja", "de-DE", True)]
         self.assertEqual(choose("de", windows + mine, []).id, "k")
         self.assertEqual(choose("de", windows + mine, [self.KEY]).id, self.KEY)
+        self.assertEqual(choose("de", windows + mine, [self.KEY, "k"]).id, "k")         # the newest choice
+        with mock.patch.object(found_voice, "here", return_value=some(("a/x", "MMS", "zh"))):
+            self.assertIsNotNone(choose("zh", found_voice.voices(self.root), []))
 
 
 class ControllerTest(test_voice.ControllerTest):
@@ -391,8 +458,25 @@ class ControllerTest(test_voice.ControllerTest):
             self.assertTrue(wait_for(lambda: self.found()[-1].here == (one,)))
             self.assertEqual(self.found()[-1].state, "ready")
             self.assertTrue(wait_for(lambda: "hf:a/b" not in self.controller._voice_downloads))
-            self.controller.ai_voice_files("hf:a/b", "remove")
-            self.assertTrue(wait_for(lambda: self.found()[-1].here == ()))
+            for in_use in (False, True):        # the voice that speaks now goes on when another one is deleted
+                here[:] = [one]
+                self.voice.stop.reset_mock()
+                self.voice.uses.return_value = in_use
+                self.controller.ai_voice_files("hf:a/b", "remove")
+                self.settle()
+                self.assertEqual((here, self.voice.stop.called), ([], in_use))
+
+    def test_the_second_download_says_that_it_waits(self) -> None:
+        go = threading.Event()
+        self.addCleanup(go.set)
+        with mock.patch.object(found_voice, "download", side_effect=lambda *_: go.wait(5)):
+            for key in ("hf:a/b", "hf:a/c"):
+                self.controller.ai_voice_files(key, "download")
+            states = [call.args[0] for call in self.bridge.ai_voice.emit.call_args_list]
+            self.assertEqual([(s.key, s.state, s.message) for s in states], [
+                ("hf:a/b", "downloading", "Starting."), ("hf:a/c", "downloading", "Waiting for the other download.")])
+            go.set()
+            self.assertTrue(wait_for(lambda: not self.controller._voice_downloads))
 
     def test_the_end_stops_a_search(self) -> None:
         seen = []
@@ -468,6 +552,11 @@ class WindowTest(test_ui.WindowCase):
         box.use.click()
         self.assertEqual(window.settings.voices, ["x", id])
         self.assertIn("speaks your words now", box.state.text())
+        hazel = window.settings_page.voice_state.voices[0]
+        window._picked_voice(hazel.id)          # another choice on another page
+        self.assertEqual(box.state.text(), "")
+        page.search.setText("english")
+        self.assertIn("already on your PC", page.message.text())
 
     def test_a_voice_for_another_language(self) -> None:
         window, page = self.page(voice_language="en")
@@ -493,7 +582,8 @@ class WindowTest(test_ui.WindowCase):
         window.show_found_voices(FoundVoices(page._news.found, page._news.found, "ready"))
         window.show()
         test_ui.pump()
-        for widget in (page.button, page.message, *(part for box in page.boxes.values() for part in box.findChildren(test_ui.QWidget))):
+        for widget in (page.button, page.message, *(part for box in page.boxes.values() for part in box.findChildren(test_ui.QWidget)
+                                                      if part.isVisible())):
             right = widget.mapTo(page.area.viewport(), widget.rect().topRight()).x()
             self.assertLessEqual(right, page.area.viewport().width(), getattr(widget, "text", str)())
 

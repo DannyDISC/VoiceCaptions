@@ -119,6 +119,12 @@ The voice samples in `voicecaptions/voices` are part of this project (MIT). VoxC
 words, and VoxCPM2 and ZONOS3-Mini then said a sentence in each language. No recording of a person was used.
 The ready-made voices inside the ZONOS3-Mini files are never used.
 
+## Voices that a person finds with "Find more voices"
+
+The program can show a list of voices from Hugging Face, and download the one that the person chooses. They are not part of
+this project, and no release contains or names one of them. Each has its own licence, which the program shows before the
+download. Many of them allow only non-commercial use (CC BY-NC 4.0). The person who downloads a voice must follow its licence.
+
 ## The program that runs the translator and the AI voices
 
 The translator runs without its web interface. The upstream DLL still contains embedded web assets

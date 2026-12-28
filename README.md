@@ -153,9 +153,19 @@ chatbox. You choose the voice:
 | **Windows** | About 35, each one is added in Windows | No, or small | Nothing. It can sound like a robot |
 | **Fast AI voice** | 41 | 2.0 GB | 3.6 GB of free graphics memory, or only the processor |
 | **Big AI voice** | 27 | 3.6 GB | 7.8 GB of free graphics memory, so a card with 24 GB in VR |
+| **Found voices** | About 30 | About 114 MB each | Nothing. They sound simpler |
 
 The AI voices sound more natural. To get one, turn on the computer voice and press **Download** in the same place. Each has
 a man (Milo) and a woman (Mia). They work on your PC, without the internet, and your words are not sent anywhere.
+
+**Find more voices** (at the end of the same place) shows small voices that other people put on the website
+[Hugging Face](https://huggingface.co). It looks there only when you press **Show voices**. Write a language into the
+search field, press **Download**, and then **Use this voice**.
+
+- The list has only voices that work in this program, and it shows the licence and the size before the download. Most of them
+  are for **non-commercial use only**: do not use them when you earn money, for example with a stream.
+- These voices are not part of Voice Captions. We did not make them and did not check them.
+- They cannot read numbers, and very short words are often not clear. Then another voice speaks, if you have one.
 
 1. **A virtual microphone.** VRChat needs one to hear the voice. Get [VB-CABLE](https://vb-audio.com/Cable/) from VB-Audio.
    It is free donationware from another maker and not part of Voice Captions. Unzip it, run the setup as administrator, and
@@ -254,7 +264,7 @@ Swear words are not hidden.
 ## Good to know
 
 - Voice Captions does not save sound, captions or what you type.
-- It uses the internet only for downloads that you start, and to look for a new version. VRChat sends your chatbox to the people near you.
+- It uses the internet only for downloads and for the voice search that you start, and to look for a new version. VRChat sends your chatbox to the people near you.
 - Captions can be wrong, sometimes also without a (?). Do not use them for medical or emergency talk.
 - When people talk at the same time, you often get only the loudest person. It does not show who talks.
 - When people answer each other very fast in two languages, the words of one of them can be missing.

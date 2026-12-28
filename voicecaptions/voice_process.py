@@ -6,12 +6,19 @@ is -1 when the voice did not work.
 
 from __future__ import annotations
 
+import ctypes
 import json
 import struct
 import sys
+from pathlib import Path
 
 import numpy as np
-import onnxruntime
+
+# onnxruntime needs these two, and not every PC has them. In the program itself, PySide6 brings them.
+for _name in ("msvcp140.dll", "msvcp140_1.dll"):
+    ctypes.WinDLL(str(Path(np.__file__).parents[1] / "PySide6" / _name))
+
+import onnxruntime  # noqa: E402
 
 LONGEST = 60 * 48000 * 2    # bytes
 

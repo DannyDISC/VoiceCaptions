@@ -135,9 +135,11 @@ class _TiedProcesses:
     """Windows ends every process in the job as soon as our program is gone, even after a crash."""
 
     _KILL_ON_JOB_CLOSE = 0x2000
+    _PROCESS_MEMORY = 0x100
     _EXTENDED_LIMITS = 9
 
-    def __init__(self) -> None:
+    def __init__(self, memory: int = 0) -> None:
+        """`memory`: the most bytes that one process may use, 0 for no limit."""
         self._api = ctypes.WinDLL("kernel32", use_last_error=True)
         self._api.CreateJobObjectW.restype = wintypes.HANDLE
         self._api.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
@@ -148,7 +150,8 @@ class _TiedProcesses:
         if not self._handle:
             raise ctypes.WinError(ctypes.get_last_error())
         limits = _ExtendedLimits()
-        limits.BasicLimitInformation.LimitFlags = self._KILL_ON_JOB_CLOSE
+        limits.BasicLimitInformation.LimitFlags = self._KILL_ON_JOB_CLOSE | (self._PROCESS_MEMORY if memory else 0)
+        limits.ProcessMemoryLimit = memory
         if not self._api.SetInformationJobObject(self._handle, self._EXTENDED_LIMITS,
                                                  ctypes.byref(limits), ctypes.sizeof(limits)):
             raise ctypes.WinError(ctypes.get_last_error())

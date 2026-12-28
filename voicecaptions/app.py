@@ -628,7 +628,9 @@ class Controller:
         elif action == "remove" and key not in self._voice_downloads:
             self._run(lambda: self._remove_ai_voice(key))
         elif action == "download" and key not in self._voice_downloads:
+            waits = "Waiting for the other download." if self._voice_downloads else "Starting."
             stop = self._voice_downloads[key] = threading.Event()
+            self.bridge.ai_voice.emit(AiVoiceState(key, "downloading", waits))
             threading.Thread(target=self._download_ai_voice, args=(key, stop), name="voice-download", daemon=True).start()
 
     def _download_ai_voice(self, key: str, stop: threading.Event) -> None:
@@ -645,14 +647,16 @@ class Controller:
             self.look_voice()
 
     def _remove_ai_voice(self, key: str) -> None:
-        self._stop_part("_voice")       # Windows locks the files of a program that runs
+        in_use = not key.startswith("hf:") or self._voice is not None and self._voice.uses(key)
+        if in_use:
+            self._stop_part("_voice")   # Windows locks the files of a program that runs
         try:
             self._voice_files(key).remove(self.root, key)
             self.bridge.ai_voice.emit(AiVoiceState(key))
         except OSError as error:
             log.warning("could not delete the files of an AI voice: %s", type(error).__name__)
         self._look_ai_voices()
-        self._start_voice()
+        self._start_voice() if in_use else self.look_voice()
 
     def test_voice(self) -> None:
         if voice := self._voice:
