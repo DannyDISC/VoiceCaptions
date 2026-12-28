@@ -896,8 +896,16 @@ class StartTest(unittest.TestCase):
                 for path, _, size, _ in files:
                     path.write_bytes(bytes(size or 0))
                 self.assertEqual(run.bad_files(), [])
-                (root / "models" / "ggml-large-v3.bin").write_bytes(bytes(9))
-                self.assertEqual(run.bad_files(), ["ggml-large-v3.bin"])
+                best = root / "models" / setup.SMALL_MODEL
+                best.unlink()
+                self.assertEqual(run.bad_files(), [setup.SMALL_MODEL])
+                (root / "models" / setup.FULL_MODEL).write_bytes(bytes(9))   # the big one of an older version: damaged
+                with mock.patch.object(setup, "FULL_MODEL_SIZE", 10):
+                    self.assertEqual(run.bad_files(), [setup.SMALL_MODEL])
+                with mock.patch.object(setup, "FULL_MODEL_SIZE", 9):         # good: the engine makes the small one
+                    self.assertEqual(run.bad_files(), [])
+                best.write_bytes(bytes(9))
+                self.assertEqual(run.bad_files(), [setup.SMALL_MODEL])
                 (root / "engine/bin/Release/whisper-server.exe").write_bytes(b"damaged")
                 (root / "engine/bin/Release/vcomp140.dll").unlink()
                 self.assertEqual(run.bad_files()[1:], ["whisper-server.exe", "vcomp140.dll"])

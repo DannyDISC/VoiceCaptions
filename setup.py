@@ -28,6 +28,9 @@ LIBS = ROOT / "libs"
 MODELS = ROOT / "models"
 ENGINE = ROOT / "engine"
 ENGINE_ZIP = "whisper-bin-x64-vulkan.zip"
+SMALL_MODEL = "ggml-large-v3-q5_0.bin"   # the Best speech AI
+# Versions before 1.8.0 used the same AI with more exact numbers. It needs twice the graphics memory.
+FULL_MODEL, FULL_MODEL_SIZE = "ggml-large-v3.bin", 3095033483
 ENGINE_ZIP_SHA256 = "e31ca33a055162f49f1460edfb0c2134025816b6fb44a3a77854242df28e55f9"
 
 HF_WHISPER = (
@@ -81,10 +84,10 @@ FILES = [
         "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f",
     ),
     (
-        MODELS / "ggml-large-v3.bin",
-        HF_WHISPER + "ggml-large-v3.bin",
-        3095033483,
-        "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
+        MODELS / SMALL_MODEL,
+        HF_WHISPER + SMALL_MODEL,
+        1081140203,
+        "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
     ),
 ]
 
@@ -95,13 +98,15 @@ LICENCES = {
     "yamnet.onnx": "Google YAMNet by audiomagic on Hugging Face · Apache 2.0",
     "yamnet_class_map.csv": "Google AudioSet by audiomagic on Hugging Face · CC BY-SA 4.0",
     "ggml-medium-q5_0.bin": "OpenAI Whisper by ggerganov on Hugging Face · MIT",
-    "ggml-large-v3.bin": "OpenAI Whisper by ggerganov on Hugging Face · MIT",
+    SMALL_MODEL: "OpenAI Whisper by ggerganov on Hugging Face · MIT",
 }
 
 # The only parts of the engine zip that the program uses. The release has them already.
 ENGINE_FILES = {
     "whisper-server.exe":
         "c4d7dfac0168a069f51fcb93fe6ee41fa879099f6f30b14a8e722e272e9edc77",
+    "whisper-quantize.exe":   # makes the small speech AI from the big one of older versions
+        "1986f06155a1eabd73ad336be556aa8331d74ea9551309beab029d571f96cb60",
     "whisper.dll":
         "d341d545d8e140fcda58484775744fdf6e8dc99df67d21916cb22cbe68ca18f3",
     "ggml.dll":
@@ -347,6 +352,52 @@ def prepare_engine() -> None:
     print("  The speech engine is ready", flush=True)
 
 
+def full_model_here(models: Path = MODELS) -> bool:
+    try:
+        return (models / FULL_MODEL).stat().st_size == FULL_MODEL_SIZE
+    except OSError:
+        return False
+
+
+def make_small_model(models: Path = MODELS, engine: Path = ENGINE,
+                     started: Callable[[subprocess.Popen], None] = lambda process: None) -> bool:
+    """Make the Best speech AI from the big file of an older version, so that nobody has to download it.
+
+    The result is the same file as the download, byte for byte. It takes about ten seconds and 1.1 GB of free space.
+    """
+    _, _, size, digest = next(item for item in FILES if item[0].name == SMALL_MODEL)
+    target = models / SMALL_MODEL
+    if is_good(target, size, None):
+        return True
+    if not full_model_here(models):
+        return False
+    new = target.with_name(target.name + ".new")
+    try:
+        # Names without a folder: the tool cannot open a path with letters outside the Windows code page.
+        process = subprocess.Popen([str(engine / "bin" / "Release" / "whisper-quantize.exe"), FULL_MODEL, new.name, "q5_0"],
+                                   cwd=models, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL,
+                                   creationflags=subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS)
+        try:
+            started(process)
+            process.wait(600)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(5)
+        if process.returncode or not is_good(new, size, digest):
+            return False
+        os.replace(new, target)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        try:
+            new.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def fetch_certificate() -> None:
     """Let one of Windows' own programs visit the site first.
 
@@ -368,11 +419,16 @@ def main() -> None:
     install_packages()
     if not runtime_sources_good():
         raise SystemExit('The files in "libs/PySide6" are damaged. Unzip VoiceCaptions.zip again.')
-    print("2/3 Speech engine and AI files (about 3.7 GB)", flush=True)
+    print("2/3 Speech engine and AI files (about 1.7 GB)", flush=True)
     files = [file for file in FILES if file[0].suffix != ".zip" or ENGINE_FILES.keys() & set(bad_engine_files())]
     if not all(target.is_file() for target, *_ in files):
         fetch_certificate()
     for target, url, size, expected in files:
+        if target.name == SMALL_MODEL and full_model_here():
+            prepare_engine()
+            print("  Making the smaller speech AI from the big one. This takes about ten seconds...", flush=True)
+            if make_small_model():
+                continue
         download(url, target, size, expected)
     print("3/3 Speech engine", flush=True)
     prepare_engine()

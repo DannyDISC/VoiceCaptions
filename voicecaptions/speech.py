@@ -176,9 +176,11 @@ class SpeechEngine:
     smaller AI when the memory is too small, and after crashes leaves out what drivers have trouble with.
     """
 
-    MODELS = {"best": "ggml-large-v3.bin", "fast": "ggml-medium-q5_0.bin"}
+    MODELS = {"best": "ggml-large-v3-q5_0.bin", "fast": "ggml-medium-q5_0.bin"}
 
-    _LOAD_SECONDS = 180.0     # a slow disk needs long for the 3 GB model
+    _FULL = "ggml-large-v3.bin"   # the Best AI of versions before 1.8.0, which needs twice the graphics memory
+
+    _LOAD_SECONDS = 180.0     # a slow disk needs long for the big model
     _REQUEST_SECONDS = 12.0   # normal is under 1 s, the slowest known one 3.5 s; longer means the server hangs
     _MAX_REFUSED = 5          # in a row; each sentence is tried three times
     _STABLE_SECONDS = 60.0
@@ -243,7 +245,7 @@ class SpeechEngine:
     @property
     def summary(self) -> str:
         """What runs where, for the settings page and for a problem report."""
-        name = {file: name for name, file in self.MODELS.items()}[self._model.name].capitalize()
+        name = "Fast" if self.fast else "Best (big file)" if self._model.name == self._FULL else "Best"
         card = self._card[1] if self._card else "unknown graphics card"
         text = f"Speech AI in use: {name}, on {card}, safe graphics mode {'on' if self._safe else 'off'}"
         return f"{text}\nNot used: {self._hidden_card} (see README.md, Problems)" if self._hidden_card else text
@@ -282,7 +284,7 @@ class SpeechEngine:
             return None
         if language not in LANGUAGES:
             language = "auto"   # the server crashes on a code that it does not know
-        if language == "yue" and self._model.name != self.MODELS["best"]:
+        if language == "yue" and self.fast:
             language = "zh"
         with self._request:
             if not self.ready:
@@ -386,7 +388,7 @@ class SpeechEngine:
 
     def _help_itself(self) -> bool:
         """After a bad end: change what probably caused it. False if there is nothing to change."""
-        if self._trouble in ("memory", "slow", "hangs") and self._model.name == self.MODELS["best"]:
+        if self._trouble in ("memory", "slow", "hangs") and not self.fast:
             self._model = self._model.with_name(self.MODELS["fast"])
             reason = ("There is not enough graphics memory" if self._trouble == "memory"
                       else "The graphics card is too slow")
@@ -395,7 +397,7 @@ class SpeechEngine:
             self._safe, self._crashes = True, 0
             self._note("The graphics card had a problem. The speech AI uses the safe graphics mode until you close the "
                        "program. To keep this mode, turn it on in Settings.")
-        elif self._crashes >= self._MAX_CRASHES and self._model.name == self.MODELS["best"]:
+        elif self._crashes >= self._MAX_CRASHES and not self.fast:
             self._model, self._crashes = self._model.with_name(self.MODELS["fast"]), 0
             self._note("The graphics card had a problem again. The Fast AI is used until you open the program again.")
         else:
@@ -477,6 +479,10 @@ class SpeechEngine:
 
     def _serve(self, failures: int) -> float:
         """Run the server once, until it ends. Returns how many seconds it was ready."""
+        if self._model.name == self.MODELS["best"] and not self._model.is_file():
+            self._make_best()
+            if self._stop.is_set():
+                return 0.0
         missing = [p.name for p in (self._exe, self._model) if not p.is_file()]
         if missing:
             log.error("missing files: %s", ", ".join(missing))
@@ -533,6 +539,28 @@ class SpeechEngine:
             self._ready.clear()
             job.close()   # this ends the server too, if it still runs
 
+    def _make_best(self) -> None:
+        """After an update from a version before 1.8.0: make the small file of the Best AI from the big one."""
+        import setup  # beside this program's folder, and not needed on any other day
+        if not setup.full_model_here(self._model.parent):
+            return
+        self._tell("waiting", "Making the speech AI smaller. This happens only once.")
+
+        def started(process: subprocess.Popen) -> None:
+            with self._state:
+                self._process = process   # so that closing the program ends it
+            if self._stop.is_set():
+                process.kill()
+        begin = time.monotonic()
+        made = setup.make_small_model(self._model.parent, self._exe.parents[2], started)
+        with self._state:
+            self._process = None
+        if made:
+            log.info("made the smaller speech AI in %.0f s", time.monotonic() - begin)
+        elif not self._stop.is_set():
+            log.warning("could not make the smaller speech AI, so the big one is used")
+            self._model = self._model.with_name(self._FULL)
+
     def _drain(self, process: subprocess.Popen, last_words: deque[bytes]) -> None:
         """Read the output, or the server would block when the pipe is full. It has no spoken text in it."""
         with process.stdout:
@@ -576,7 +604,7 @@ class SpeechEngine:
                 break
         else:
             log.warning("one request takes %.1f s", needed)
-            if self._model.name == self.MODELS["best"]:
+            if not self.fast:
                 self._trouble = "slow"
                 return False
             self._note("This graphics card is slow, so captions come late.")

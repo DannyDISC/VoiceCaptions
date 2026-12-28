@@ -690,7 +690,7 @@ class OtherPcTest(unittest.TestCase):
                 return [sys.executable, "-I", "-c", FAKE_SERVER, kind, *super()._command(*arguments)[1:]]
 
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        for name in ("engine/bin/Release/whisper-server.exe", "models/ggml-large-v3.bin", "models/ggml-medium-q5_0.bin"):
+        for name in ("engine/bin/Release/whisper-server.exe", "models/ggml-large-v3-q5_0.bin", "models/ggml-medium-q5_0.bin"):
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).touch()
         self.told, self.notes = [], []

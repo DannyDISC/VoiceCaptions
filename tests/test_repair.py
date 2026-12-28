@@ -7,6 +7,7 @@ import importlib
 import io
 import os
 import sys
+import subprocess
 import tempfile
 import time
 import unittest
@@ -312,6 +313,52 @@ class MessageTest(unittest.TestCase):
             with mock.patch.object(run, "ROOT", root), mock.patch.object(run, "show_error") as message:
                 self.assertEqual(run.restore_app(), 1)
             self.assertIn(words, message.call_args[0][0])
+
+
+class SmallModelTests(unittest.TestCase):
+    """The Best speech AI is made from the big file of an older version, without a download."""
+
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.models, self.engine = self.root / "models", self.root / "engine"
+        self.models.mkdir()
+        (self.models / setup.FULL_MODEL).write_bytes(b"big")
+        self.small = self.models / setup.SMALL_MODEL
+        entry = (self.small, "https://example.invalid/", 5, digest(b"small"))
+        self.enterContext(mock.patch.multiple(setup, FILES=[entry], FULL_MODEL_SIZE=3))
+
+    def make(self, data: bytes | None, code: int = 0) -> bool:
+        real = subprocess.Popen
+
+        def tool(command, **options):
+            self.assertEqual(command[1:], [setup.FULL_MODEL, setup.SMALL_MODEL + ".new", "q5_0"])
+            write = f"open({command[2]!r}, 'wb').write({data!r});" if data is not None else ""
+            return real([sys.executable, "-I", "-c", f"import sys; {write} sys.exit({code})"], **options)
+        with mock.patch.object(setup.subprocess, "Popen", tool):
+            return setup.make_small_model(self.models, self.engine)
+
+    def names(self) -> set[str]:
+        return {path.name for path in self.models.iterdir()}
+
+    def test_it_is_made_and_the_big_one_stays(self) -> None:
+        self.assertTrue(self.make(b"small"))
+        self.assertEqual(self.small.read_bytes(), b"small")
+        self.assertEqual(self.names(), {setup.FULL_MODEL, setup.SMALL_MODEL})   # an older version needs the big one
+
+    def test_a_wrong_result_is_never_used(self) -> None:
+        for data, code in ((b"wrong", 0), (b"small", 3), (None, 0)):
+            with self.subTest(data=data, code=code):
+                self.assertFalse(self.make(data, code))
+                self.assertEqual(self.names(), {setup.FULL_MODEL})
+
+    def test_it_does_nothing_without_a_good_big_file(self) -> None:
+        (self.models / setup.FULL_MODEL).write_bytes(b"half of it")
+        with mock.patch.object(setup.subprocess, "Popen", side_effect=AssertionError):
+            self.assertFalse(setup.make_small_model(self.models, self.engine))
+
+    def test_a_missing_tool_is_no_crash(self) -> None:
+        self.assertFalse(setup.make_small_model(self.models, self.engine))
+        self.assertEqual(self.names(), {setup.FULL_MODEL})
 
 
 if __name__ == "__main__":

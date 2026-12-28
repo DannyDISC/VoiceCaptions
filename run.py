@@ -17,16 +17,18 @@ def show_error(text: str) -> None:
 
 def bad_files(*, repair: bool = False) -> list[str]:
     """Names of files that are not there, or were only partly copied."""
-    from setup import FILES, bad_engine_files, repair_engine_locally
+    from setup import FILES, SMALL_MODEL, bad_engine_files, full_model_here, repair_engine_locally
     sizes = {path: size for path, _url, size, _digest in FILES}
     needed = [
         ROOT / "libs" / "installed.txt",
-        ROOT / "models" / "ggml-large-v3.bin",
+        ROOT / "models" / SMALL_MODEL,
         ROOT / "models" / "ggml-medium-q5_0.bin",
         ROOT / "models" / "silero_vad.onnx",
         ROOT / "models" / "yamnet.onnx",
         ROOT / "models" / "yamnet_class_map.csv",
     ]
+    if not needed[1].is_file() and full_model_here(ROOT / "models"):
+        del needed[1]   # after an update from an older version: the speech engine makes this file itself
     return [
         path.name for path in needed
         if not path.is_file() or sizes.get(path) not in (None, path.stat().st_size)
