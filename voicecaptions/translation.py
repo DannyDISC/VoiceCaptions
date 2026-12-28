@@ -525,6 +525,7 @@ class Translator:
             with self._wake:
                 self._ready = not self._stop.is_set()
             self._worked = True
+            log.info("the translator is ready with %s", engines.name(self._engine))
             self._tell("ready", "The translator is ready." + (
                 f" It uses {engines.name(self._engine)}." if self._engine != engines.VULKAN else
                 f" It uses Vulkan, because {engines.name(self._failed)} did not work." if self._failed else ""))

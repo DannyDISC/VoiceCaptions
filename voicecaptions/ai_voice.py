@@ -273,7 +273,7 @@ class AiVoice:
             self._card = False
             self._start(False)
         log.info("the AI voice %s is ready after %.1f s, on the %s", self.key, time.monotonic() - begin,
-                 "graphics card" if self.on_card else "processor")
+                 f"graphics card with {engines.name(self._engine)}" if self.on_card else "processor")
 
     def _room(self) -> bool:
         """Whether the graphics card has enough free memory for this engine."""
