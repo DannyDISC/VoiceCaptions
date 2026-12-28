@@ -1,5 +1,13 @@
 """Caption destinations supported by Hy-MT3. These codes are never passed to Whisper."""
 
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .events import Voice
+
 CAPTION_LANGUAGES = {
     "en": "English", "zh": "Chinese", "it": "Italian", "km": "Khmer", "de": "German",
     "my": "Burmese", "fr": "French", "vi": "Vietnamese", "fa": "Persian", "pt": "Portuguese",
@@ -30,3 +38,20 @@ ARABIC_LETTERS = frozenset(("ar", "fa", "ur", "ug", "sd", "ps", "ckb", "kk"))
 
 # No live translation: these need about two word parts for each English letter, and "mn" does not work well.
 FINISHED_ONLY = frozenset("mn lo km or my".split())
+
+# The languages of the normal Windows voices (Microsoft, "Appendix A: Supported languages and voices").
+WINDOWS_LANGUAGES = frozenset(
+    "ar bg ca zh zh-TR yue hr cs da nl en fi fr de el he hi hu id it ja ko ms nb pl pt ro ru sk sl es sv ta th tr vi"
+    .split())
+_TAGS = {"zh": ("zh-CN", "zh-SG"), "zh-TR": ("zh-TW", "zh-CN"), "yue": ("zh-HK",)}   # the others are the same
+
+
+def voices_for(code: str, voices: Sequence[Voice]) -> list[Voice]:
+    """The voices that speak this language of CAPTION_LANGUAGES. A wrong voice says nonsense, so there is no other."""
+    return [voice for tag in _TAGS.get(code, (code,)) for voice in voices
+            if f"{voice.language}-".lower().startswith(f"{tag}-".lower())]
+
+
+def choose(code: str, voices: Sequence[Voice], chosen: Sequence[str]) -> Voice | None:
+    fitting = voices_for(code, voices)
+    return next((voice for voice in fitting if voice.id in chosen), fitting[0] if fitting else None)

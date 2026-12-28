@@ -680,6 +680,9 @@ class FakeWindow(QObject):
     microphone = Signal(bool)
     vr_pin = Signal()
     vr_test = Signal()
+    voice_look = Signal()
+    voice_test = Signal()
+    open_link = Signal(str)
     closing = Signal()
     update_wanted = Signal()
     update_cancelled = Signal()
@@ -690,7 +693,8 @@ class FakeWindow(QObject):
         super().__init__()
         self.settings = settings
         for name in ("show_caption", "show_sound", "set_status", "set_level", "set_talking", "show",
-                     "set_microphone", "set_own_level", "hear_own_words"):
+                     "set_microphone", "set_own_level", "hear_own_words", "show_voice_state",
+                     "show_voice_news"):
             setattr(self, name, mock.Mock())
         self.show_reply_news, self.show_update = journal.show_reply_news, journal.show_update
 

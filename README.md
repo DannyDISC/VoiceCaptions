@@ -5,7 +5,7 @@ It works with VRChat, Discord, YouTube, games and other programs. Captions can h
 You can type or speak replies for VRChat, also in up to three other languages at once.
 The speech AI and the translator run on your own PC. Sound and captions stay there. Only your own replies go to VRChat, and captions when you turn that on.
 
-> **This is a dev version (1.6.0-dev), not a finished program.** Until now it ran on only two PCs: one with
+> **This is a dev version (1.7.0-dev), not a finished program.** Until now it ran on only two PCs: one with
 > AMD Radeon RX 7900 XT, AMD Ryzen 7 7800X3D and Windows 11, and the PC of a tester with **NVIDIA GeForce RTX 4090** and a modern
 > **Intel** processor. Others should work, but **nobody has tested them yet**.
 > If you try it, please [tell us how it went](#help-to-test).
@@ -142,6 +142,32 @@ For people who can speak. Your voice becomes text, is translated when you want t
 Then the AI for captions and sounds is not loaded, and your game has more graphics memory. The speech AI is loaded only when
 you press **Speak**, and unloaded about a minute after you turn the microphone off. **Pause** does the same for captions: after about a minute
 the AI is unloaded, and **Resume** loads it again, which takes some seconds.
+
+## Computer voice
+
+Windows can say your typed words, so people in VRChat **hear** you. This helps with people who do not read the chatbox.
+
+1. **A virtual microphone.** VRChat needs one to hear the voice. Get [VB-CABLE](https://vb-audio.com/Cable/) from VB-Audio.
+   It is free donationware from another maker and not part of Voice Captions. Unzip it, run the setup as administrator, and
+   restart your PC. Then look at the Windows sound settings: your headset or speaker must still be the output.
+   If Steam put its **Steam Streaming Microphone** on your PC, you can try the voice without VB-CABLE. It can sound worse.
+2. Turn on **Settings > Computer voice > Say my words with a computer voice**. It shows the name of the microphone.
+3. In VRChat, open **Settings > Audio & Voice** and choose this microphone. For the start, turn noise suppression off and
+   set the activation threshold very low. Do not forget to unmute.
+4. Press **Say a test**. The voice says "1, 2, 3, 4, 5". Ask a friend if they hear it.
+
+- **More languages:** press **Add a voice**, then **Add voices** in Windows. Windows has voices for about 35 languages.
+  With **Translate my replies**, the voice says the words in the first language that you chose.
+- When there is no voice for a language, only your text is sent, and the program says so. Tell the program
+  which language you type, or it reads your words with an English voice. If you speak instead of typing, choose
+  **The language that I speak** too.
+- Under each reply you see what happened: **Spoken by Hazel, 3 s. VRChat heard it.** The program asks VRChat on
+  your PC for this, and it also tells you when you are muted. Turn on OSC in VRChat for it. The program cannot see if
+  another player heard you: they can be too far away, or have your voice turned down.
+- Your own voice does not come back to you in VRChat, so there is no caption for it.
+- VRChat then uses the virtual microphone and not your real one. To speak yourself, choose your real microphone again.
+- The voices are part of Windows and work on your PC. A hearing person found an English voice good. The other
+  languages were not checked yet.
 
 ## Captions in VR
 

@@ -1565,7 +1565,7 @@ class SettingsPages(WindowCase):
             row.click()
             self.assertEqual(getattr(w.settings, name), before, name)
             self.assertIs(w.pages.currentWidget(), w.settings_page, name)
-        self.assertEqual(set(w.settings_page.switches), {"vr_panel", "caption_second", "live", "safe_graphics", "on_top", "show_language", "vrchat", "vrchat_captions",
+        self.assertEqual(set(w.settings_page.switches), {"voice", "vr_panel", "caption_second", "live", "safe_graphics", "on_top", "show_language", "vrchat", "vrchat_captions",
             "vrchat_sounds", "sounds", "xs_sounds", "xs_captions", "xs_trouble", "live_translate", "check_updates",
             "captions", "speak", "speak_send"})
 

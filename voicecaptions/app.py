@@ -19,13 +19,14 @@ from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QMessageBox
 import onnxruntime  # after PySide6, which brings the Visual C++ files that it needs
 
 from . import __version__, pc
 from .audio import AudioCapture, list_microphones, list_sources
-from .events import Caption, Reply, SoundEvent
+from .events import Caption, Reply, SoundEvent, Spoken, VoiceState
 from .languages import CAPTION_LANGUAGES
 from .live import LiveTranslation
 from .mic import Microphone
@@ -36,6 +37,7 @@ from .translation import Translator, public_translation, same_language, without_
 from .ui import CaptionWindow
 from .updater import Updater, UpdateStatus, mark_started
 from .vrchat import VRChatChatbox, compose, is_listening
+from .voice import TypedVoice
 from .vr import VrPanel
 from .xsoverlay import XSOverlayNotifier
 
@@ -85,7 +87,12 @@ class Bridge(QObject):
     update = Signal(object)
     microphone = Signal(str, str)  # see Microphone.tell
     own_level = Signal(float)
+    voice_state = Signal(object)   # VoiceState
+    voice_news = Signal(object)    # Spoken
     spoken = Signal(str)           # a finished sentence of the person who uses this program
+
+
+_CODES = {name: code for code, name in CAPTION_LANGUAGES.items()}   # Whisper has the same names
 
 
 class _Words:
@@ -279,6 +286,8 @@ class Controller:
         self._chatbox: VRChatChatbox | None = None
         self._xsoverlay: XSOverlayNotifier | None = None
         self._vr: VrPanel | None = None
+        self._voice: TypedVoice | None = None
+        self._said: deque[tuple[str, str]] = deque(maxlen=20)  # spoken words and their language
 
         # Typed replies come from the window, their answers from the translator and the time limit from a
         # timer. While this lock is held, nothing waits, no signal is sent and the translator is not called.
@@ -320,6 +329,7 @@ class Controller:
         self._run(self._start_chatbox)
         self._run(self._start_xsoverlay)
         self._run(self._start_vr)
+        self._run(self._start_voice)
         self._run(self._start_sounds)
         self._run(self._start_speech)
         self._run(self._start_audio)
@@ -409,6 +419,10 @@ class Controller:
             self._vr.set(new)
         if self._vr and changed_input:
             self._vr.forget()
+        if (new.voice and new.vrchat) != (old.voice and old.vrchat):
+            self._run(self._start_voice)
+        elif self._voice:
+            self._voice.set(new)
         if new_chatbox:
             if self._chatbox:
                 self._chatbox.forget_captions()
@@ -482,7 +496,7 @@ class Controller:
         self._jobs.submit(guarded)
 
     def _stop_all(self) -> None:
-        for name in ("_microphone", "_capture", "_pipeline", "_engine", "_translator", "_detector", "_chatbox", "_xsoverlay", "_vr"):
+        for name in ("_microphone", "_capture", "_pipeline", "_engine", "_translator", "_detector", "_chatbox", "_xsoverlay", "_vr", "_voice"):
             self._stop_part(name)
 
     def _stop_part(self, name: str) -> None:
@@ -517,6 +531,43 @@ class Controller:
             self._vr = VrPanel(self.root, self.settings, self._on_vr_status)
         else:
             self.bridge.status.emit("vr", "off", "")
+
+    def _start_voice(self) -> None:
+        self._stop_part("_voice")
+        if self.settings.voice and self.settings.vrchat:
+            self._voice = TypedVoice(self.settings, self.bridge.voice_state.emit, self._tell_voice)
+        else:
+            self.bridge.voice_state.emit(VoiceState())
+
+    def _voice_speaks(self) -> bool:
+        voice = self._voice
+        return voice is not None and voice.echoes(self.settings.mic)
+
+    def _own_words(self, text: str) -> None:
+        """The person said this. The window sends it back through `say`, or puts it into the reply box first."""
+        s, microphone = self.settings, self._microphone
+        name = microphone.language if microphone else ""
+        code = s.mic_language if s.mic_language != "auto" else _CODES.get(name, "")
+        self._said.append((text, code))
+        self.bridge.spoken.emit(text)
+
+    def _own_language(self, text: str) -> str:
+        """The language of the person's own words, "" when it is not known."""
+        return next((code for words, code in reversed(self._said)
+                     if words == text or len(words) > 7 and words in text), self.settings.voice_language)
+
+    def _tell_voice(self, news: Spoken) -> None:
+        if not self._closing:
+            self.bridge.voice_news.emit(news)
+
+    def look_voice(self) -> None:
+        """The person perhaps added a voice or a virtual microphone."""
+        if voice := self._voice:
+            voice.look()
+
+    def test_voice(self) -> None:
+        if voice := self._voice:
+            voice.say(0, "1, 2, 3, 4, 5", self.settings.spoken_language())   # every voice can read numbers
 
     def _on_vr_status(self, state: str, message: str) -> None:
         if state == "notice":
@@ -602,9 +653,10 @@ class Controller:
                 s = self.settings
                 self._microphone = Microphone(
                     self._engine, self.root / "models" / "silero_vad.onnx", s.mic, s.mic_language, s.live,
-                    self.bridge.microphone.emit, self.bridge.spoken.emit,
+                    self.bridge.microphone.emit, self._own_words,
                     partial(self.typing, by="voice"), self.bridge.own_level.emit,
                 )
+                self._microphone.ignore = self._voice_speaks
             self._microphone.listen()
         elif self._microphone is not None:
             self._microphone.hush()
@@ -1064,6 +1116,9 @@ class Controller:
             self.bridge.status.emit("notice", "ok" if heard else "error", "" if heard else NOT_SENT)
         news = replace(reply.news, delivered=heard)
         self._tell_window(reply, news)
+        if sent and (voice := self._voice):
+            translated = reply.codes and not reply.news.failed      # else these are the person's own words
+            voice.say(reply.id, reply.main or reply.text, reply.codes[0] if translated else self._own_language(reply.text))
 
         translator = self._translator
         if not (sent and reply.main) or translator is None or s.caption_language == reply.codes[0]:
@@ -1187,6 +1242,8 @@ def main(root: Path) -> int:
     bridge.microphone.connect(window.set_microphone)
     bridge.own_level.connect(window.set_own_level)
     bridge.spoken.connect(window.hear_own_words)
+    bridge.voice_state.connect(window.show_voice_state)
+    bridge.voice_news.connect(window.show_voice_news)
 
     def save(changed: Settings) -> None:
         try:
@@ -1217,6 +1274,9 @@ def main(root: Path) -> int:
     window.microphone.connect(controller.set_microphone)
     window.vr_pin.connect(controller.pin_vr)
     window.vr_test.connect(controller.test_vr)
+    window.voice_look.connect(controller.look_voice)
+    window.voice_test.connect(controller.test_voice)
+    window.open_link.connect(lambda link: QDesktopServices.openUrl(QUrl(link)))
     rest = QTimer(window, interval=REST_AFTER, singleShot=True)
     rest.timeout.connect(controller.rest)
     for signal in (window.paused, window.microphone):

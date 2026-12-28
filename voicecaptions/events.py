@@ -65,3 +65,32 @@ class Reply:
     parts: int = 1          # how many chatbox messages
     unsent: int = 0         # how many of them did not leave, because VRChat was turned off
     meaning: str = ""       # `sent`, translated back. It comes last
+
+
+@dataclass(frozen=True)
+class Voice:
+    """A computer voice of Windows."""
+
+    id: str
+    name: str      # "Hazel"
+    language: str  # "en-GB"
+    woman: bool
+
+
+@dataclass(frozen=True)
+class VoiceState:
+    """What the computer voice can use now."""
+
+    state: str = "off"                # "off", "ok" or "error"
+    voices: tuple[Voice, ...] = ()
+    microphone: str = ""              # the one to choose in VRChat; "" when there is no virtual microphone
+    problem: str = ""
+
+
+@dataclass(frozen=True)
+class Spoken:
+    """What happened to the computer voice of a typed reply. The number is the one of the reply, 0 for a test."""
+
+    id: int
+    state: str     # "speaking", "done" or "problem"
+    text: str      # a sentence for the person

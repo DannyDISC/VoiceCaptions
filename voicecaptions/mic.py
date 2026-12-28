@@ -72,6 +72,8 @@ class Microphone:
                  tell: Callable[[str, str], None], said: Callable[[str], None],
                  talking: Callable[[bool], None], level: Callable[[float], None]) -> None:
         self.open = False        # False: sound is thrown away at once, also before the connection is closed
+        self.ignore: Callable[[], bool] = lambda: False     # it hears the computer voice now
+        self.language = ""       # English name of the language of the last words that were said
         self._over = False       # nothing is said any more
         self._source, self._tell, self._said, self._level = source, tell, said, level
         self._capture: AudioCapture | None = None
@@ -119,6 +121,8 @@ class Microphone:
     def _on_block(self, block: np.ndarray) -> None:
         if not self.open:
             return
+        if self.ignore():
+            block = np.zeros_like(block)
         self._pipeline.feed(block)
         self._peak = max(self._peak, float(np.sqrt(np.mean(block * block))))
         now = time.monotonic()
@@ -143,4 +147,5 @@ class Microphone:
         words = own_words(text)
         self._tell(*self._state)
         if words:
+            self.language = caption.language
             self._said(words)

@@ -66,6 +66,11 @@ class Settings:
     mic: str = "default"             # "default" or "mic:<name>"
     mic_language: str = "auto"       # as `language`, for the person's own voice
 
+    # A computer voice says the typed words, for people who do not read the chatbox
+    voice: bool = False
+    voice_language: str = "en"       # of the words that the person types, when they are not translated
+    voices: list[str] = field(default_factory=list)  # Voice.id, at most one for each language. The others: the first one
+
     # The caption panel in SteamVR
     vr_panel: bool = False
     vr_place: str = "face"           # "face", "left", "right" (the hands) or "room"
@@ -99,6 +104,10 @@ class Settings:
     def reply_languages(self) -> list[str]:
         """[] when the person's own words are sent."""
         return self._languages(REPLY_CHOICES) if self.vrchat else []
+
+    def spoken_language(self) -> str:
+        """The language of the words that the computer voice says."""
+        return (self.reply_languages() or [self.voice_language])[0]
 
     def replies_translated(self) -> bool:
         return bool(self.reply_languages())
@@ -135,6 +144,8 @@ class Settings:
                 setattr(settings, name, getattr(cls, name))  # the default
         if settings.model not in ("best", "fast"):
             settings.model = "best"
+        if settings.voice_language not in CAPTION_LANGUAGES:
+            settings.voice_language = "en"
         if settings.vr_place not in VR_PLACES:
             settings.vr_place = "face"
         for name, (low, high) in VR_LIMITS.items():
