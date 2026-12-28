@@ -7,7 +7,7 @@ import os
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
-from .languages import CAPTION_LANGUAGES, PHRASES
+from .languages import CAPTION_LANGUAGES, LIVE_CHAT, PHRASES
 
 
 # The switch and the language of each choice, the first one first. One more needs its
@@ -59,6 +59,8 @@ class Settings:
     # VRChat chatbox. Everyone near you can read the chatbox.
     vrchat: bool = True              # allow typed messages to be sent
     vrchat_captions: bool = False    # also send other people's translated words
+    vrchat_live: bool = False        # also send words while people still talk, see chats_live()
+    vrchat_second: bool = False      # with live words: both caption languages (experimental), see chats_both()
     vrchat_sounds: bool = False      # also send sound labels
     vrchat_host: str = "127.0.0.1"
     vrchat_port: int = 9000
@@ -129,6 +131,22 @@ class Settings:
 
     def replies_translated(self) -> bool:
         return bool(self.reply_languages())
+
+    def live_language(self) -> str:
+        """The one language that words are translated to while people talk, "" for none. English needs no translation."""
+        languages = self.caption_languages()
+        language = languages[0] if languages[0] != "en" else languages[-1]
+        return language if self.live and self.live_translate and language != "en" else ""
+
+    def chats_live(self) -> bool:
+        """Whether VRChat gets words of people who still talk."""
+        return (self.vrchat and self.vrchat_captions and self.vrchat_live and self.captions and self.live
+                and self.caption_language in LIVE_CHAT and (self.live_translate or self.caption_language == "en"))
+
+    def chats_both(self) -> bool:
+        """Whether VRChat gets the second caption language too. With live words the text above the head changes often, and
+        two languages are hard to read then, so that is an extra choice."""
+        return self.vrchat_second or not self.chats_live()
 
     def needs_translator(self, hears: bool | None = None) -> bool:
         """hears: whether captions of other people are made now, if that is not only the choice of the person."""

@@ -5,7 +5,7 @@ It works with VRChat, Discord, YouTube, games and other programs. Captions can h
 You can type or speak replies for VRChat, also in up to three other languages at once.
 The speech AI and the translator run on your own PC. Sound and captions stay there. Only your own replies go to VRChat, and captions when you turn that on.
 
-> **This is a dev version (1.12.0-dev), not a finished program.** Until now it ran on only two PCs: one with
+> **This is a dev version (1.13.0-dev), not a finished program.** Until now it ran on only two PCs: one with
 > AMD Radeon RX 7900 XT, AMD Ryzen 7 7800X3D and Windows 11, and the PC of a tester with **NVIDIA GeForce RTX 4090** and a modern
 > **Intel** processor. Others should work, but **nobody has tested them yet**.
 > If you try it, please [tell us how it went](#help-to-test).
@@ -49,7 +49,8 @@ Keep the small engine ZIP so the app can repair missing translator files offline
 
 **Two languages at once:** turn on **Settings > Also show a second language** and choose one under it. It stands under each finished
 line, a little smaller. You see fewer lines then. English as the second language is no extra work for your PC. Another one gives
-the graphics card more work. When it is busy, the second language comes later or is missing.
+the graphics card more work. When it is busy, the second language comes later or is missing. With English above and live
+translation (see below), the second language also comes while people talk.
 
 Dim words can appear in English while someone is speaking. The finished line changes to your language.
 
@@ -83,8 +84,25 @@ unless you choose **VRChat** in **What to listen to**.
 The words show above your head, like your own message. Swear words and wrong translations are sent too.
 **Ask the people first.** VRChat's rules or the law in your country can forbid sharing what they say.
 
-With two caption languages, the second one comes in brackets under the first. VRChat gets it only when there is
-room and when it comes within 2 seconds. When people talk fast, it is often left out, because the first language is more important.
+With two caption languages, the second one comes in brackets under the first. A long sentence is cut into messages with a
+part of both. When people talk fast, or when it comes later than 2 seconds, the second language is left out.
+
+**Words while people still talk:** turn on **Settings > VRChat chatbox > Also send words while people talk**. This is off
+until you turn it on. Then VRChat shows the start of a sentence with "…", and the finished caption comes after it.
+
+- **Unfinished words can be wrong**, and everyone near you can read them. A half sentence can mean something else.
+- Only words that stayed the same two times are sent. The last finished caption stays above them when there is room.
+- Your typed replies always go first. While you type, no unfinished words are sent.
+- **VRChat then gets only your first caption language**, because the text changes often and two languages are hard to read.
+  The second one stays in your own window.
+- **Experimental:** with **Both languages while people talk** VRChat gets both. Both must be in the list below, one of them
+  must be English, and **Translate words while people talk** must be on. Else the second one comes only with the finished
+  caption.
+- A long sentence shows only its last words until it is finished.
+- It works for English, French, Spanish, Italian, Portuguese, Catalan, Galician, Romanian, Russian, Ukrainian, Belarusian,
+  Bulgarian, Macedonian, Polish, Czech, Slovak, Slovenian, Croatian, Serbian, Swedish, Danish, Norwegian, Indonesian,
+  Malay, Vietnamese and Greek. In other languages, such as Korean, Japanese and German, the end of a sentence can
+  change its start too much. VRChat gets only the finished captions there.
 
 ## Send a ready sentence
 

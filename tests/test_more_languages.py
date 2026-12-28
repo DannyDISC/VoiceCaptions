@@ -177,6 +177,49 @@ class CaptionsTest(TwoLanguagesCase):
         self.translator.answer("안녕!")
         self.assertEqual(self.public, [("안녕!",)])
 
+    def test_vrchat_gets_only_the_first_language_together_with_live_words(self) -> None:
+        s = Settings()
+        self.assertEqual((s.vrchat_second, s.vrchat_live, s.chats_both()), (False, False, True))
+        self.change(live_translate=True, vrchat_live=True)
+        self.push()
+        self.translator.answer("Salut !")
+        self.assertEqual((self.public, self.popups), ([("Salut !",)], []))   # it does not wait, XSOverlay does
+        self.translator.answer("안녕!")
+        self.assertEqual((self.public, self.popups), ([("Salut !",)], [("Salut !", "안녕!")]))
+        self.push(2)
+        self.translator.answer(None, "안녕!")
+        self.assertEqual(len(self.public), 1, "not the second one in place of the first")
+        self.change(caption_language="en")
+        self.push(3)
+        self.assertEqual(self.public[1:], [("Hello!",)])
+        self.assertEqual(self.controller._spoken["vrchat"], [])
+        self.translator.answer("안녕!")
+        for choice in (dict(vrchat_second=True), dict(vrchat_second=False, vrchat_live=False)):
+            self.change(**choice)
+            self.push(4)
+            self.translator.answer("안녕!")
+            self.assertEqual(self.public[-1], ("Hello!", "안녕!"), choice)
+
+    def test_the_choice_changes_while_a_line_waits(self) -> None:
+        self.push()
+        self.translator.answer("Salut !")
+        self.assertEqual(self.public, [])
+        self.change(live_translate=True, vrchat_live=True)
+        self.chatbox.forget_second.assert_called_once()
+        self.chatbox.forget_captions.assert_not_called()
+        self.translator.answer("안녕!")
+        self.assertEqual((self.public, self.popups), ([("Salut !",)], [("Salut !", "안녕!")]))   # it is not lost
+        self.assertEqual(self.shown[-1], ("Salut !", "안녕!", True))
+        for number, choice in enumerate((dict(vrchat_second=True), dict(vrchat_second=False), dict(live=False),
+                                         dict(live=True), dict(vrchat_live=False)), 2):
+            self.push(number)
+            self.change(**choice)
+            self.translator.answer("Salut !")
+            self.translator.answer("안녕!")
+            self.assertEqual((self.public[-1][0], len(self.public), len(self.popups)), ("Salut !", number, number), choice)
+            if not self.controller.settings.chats_both():
+                self.assertEqual(self.public[-1], ("Salut !",))
+
     def test_a_sound_does_not_overtake_the_words(self) -> None:
         self.change(vrchat_sounds=True, xs_sounds=True)
         self.xsoverlay = self.controller._xsoverlay = mock.Mock()

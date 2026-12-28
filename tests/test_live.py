@@ -277,6 +277,197 @@ class InTheProgramTest(test_more_languages.TwoLanguagesCase):
         self.assertIs(translator.call_args.args[2], True)
 
 
+class ChatboxTest(test_more_languages.TwoLanguagesCase):
+    """Words of someone who still talks, in the VRChat chatbox."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.translator.live_seconds = 0.0
+        self.change(live_translate=True, caption_second=False, vrchat_live=True, vrchat_second=True)
+
+    @property
+    def chatted(self) -> list[tuple[int, str]]:
+        return [call.args for call in self.chatbox.live.call_args_list]
+
+    def hear(self, english: str, french: str, id: int = 1) -> None:
+        self.push(id, english, final=False)
+        self.translator.answer(french)
+
+    def test_only_words_that_came_twice_and_at_least_three(self) -> None:
+        self.hear("I am", "Je suis")
+        self.hear("I am here", "Je suis ici")
+        self.assertEqual(self.chatted, [])                      # only two are sure
+        self.hear("I am here with", "Je suis ici avec")
+        self.hear("I am here with you", "Je suis ici avec toi")
+        self.push(text="I am here with you")
+        self.assertEqual(self.chatted, [(1, "Je suis ici"), (1, "Je suis ici avec")])
+        self.chatbox.end_live.assert_called_with(1)
+        self.assertEqual(self.public, [("Je suis ici avec toi",)])
+
+    def test_english_captions(self) -> None:
+        self.change(caption_language="en")
+        for text in ("I am", "I am here now", "I am here now with", "I am here now with you" + speech.UNSURE):
+            self.push(text=text, final=False)
+        self.assertEqual(self.chatted, [(1, "I am here now")])
+        self.push(2, "One two three four", final=False)         # another sentence begins again
+        self.assertEqual(len(self.chatted), 1)
+
+    def test_english_words_never_leave_in_place_of_french(self) -> None:
+        self.translator.ready = False
+        for text in ("I am here now", "I am here now with", "I am here now with you"):
+            self.push(text=text, final=False)
+        self.assertEqual(self.chatted, [])
+
+    def test_only_when_it_is_allowed(self) -> None:
+        self.chatbox.close.return_value = []
+        for off in ({"vrchat_live": False}, {"vrchat_captions": False}, {"live_translate": False}, {"live": False},
+                    {"captions": False}, {"caption_language": "ko"}, {"caption_language": "de"}, {"vrchat": False}):
+            on = {name: getattr(self.settings, name) for name in off}
+            self.change(**off)
+            chatbox = self.controller._chatbox = mock.Mock()
+            language = self.settings.caption_language
+            caption = words(5, "I am here now")
+            self.controller._chat_translated(caption, "Je suis ici", language)
+            chatbox.live.assert_not_called()
+            chatbox.close.return_value = []
+            self.change(**on)
+            chatbox = self.controller._chatbox = mock.Mock(**{"close.return_value": []})
+            self.controller._chat_translated(caption, "Je suis ici", "fr")
+            chatbox.live.assert_called_once()
+            self.controller._chat_translated(caption, "Ich bin hier", "de")   # a late answer in an older language
+            chatbox.live.assert_called_once()
+
+    def test_turning_it_off_forgets_the_words_that_wait(self) -> None:
+        for off in ("vrchat_live", "live_translate", "live"):
+            self.chatbox.forget_live.reset_mock()
+            self.change(**{off: False})
+            self.chatbox.forget_live.assert_called_once()
+            self.change(**{off: True})
+            self.chatbox.forget_live.assert_called_once()
+
+    def test_no_word_can_leave_after_the_new_choice_counts(self) -> None:
+        """The chatbox forgets its words at the same moment as the settings change, with the same lock."""
+        held = []
+        self.chatbox.forget_live.side_effect = lambda: held.append(
+            (self.controller._spoken_lock.locked(), self.controller.settings.vrchat_live))
+        self.change(vrchat_live=False)
+        self.assertEqual(held, [(True, False)])
+        self.change(vrchat_live=True)
+        self.change(caption_language="es")
+        self.assertEqual(held[1:], [(True, True)])              # words in the older language neither
+
+    def test_finished_lines_in_both_languages(self) -> None:
+        self.change(caption_second=True, caption_second_language="ko")
+        self.push(text="Hello")
+        self.translator.answer("Salut")
+        self.assertEqual(self.public, [])
+        self.translator.answer("안녕")
+        self.assertEqual(self.public, [("Salut", "안녕")])
+
+    def both(self, first: str, second: str) -> None:
+        self.change(caption_language=first, caption_second=True, caption_second_language=second)
+
+    def test_english_and_french_while_people_talk(self) -> None:
+        self.both("en", "fr")
+        self.hear("I am here", "Je suis ici")
+        self.hear("I am here with you", "Je suis ici avec toi")
+        self.hear("I am here with you now", "Je suis ici avec toi maintenant")
+        self.assertEqual(self.shown, [
+            ("I am here", "…", False), ("I am here", "Je suis ici", False),
+            ("I am here with you", "Je suis ici", False), ("I am here with you", "Je suis ici avec toi", False),
+            ("I am here with you now", "Je suis ici avec toi", False),
+            ("I am here with you now", "Je suis ici avec toi maintenant", False)])
+        self.assertEqual(self.chatted, [(1, "I am here", "Je suis ici"), (1, "I am here with you", "Je suis ici avec toi")])
+        self.push(text="I am here with you now")                # the last live words were the whole sentence
+        self.assertEqual(self.shown[-1], ("I am here with you now", "Je suis ici avec toi maintenant", True))
+        self.assertEqual(self.public, [("I am here with you now", "Je suis ici avec toi maintenant")])
+        self.assertEqual(self.translator.requests(), [])
+
+    def test_without_live_words_the_finished_lines_have_both_languages(self) -> None:
+        self.both("en", "fr")
+        self.change(vrchat_live=False, vrchat_second=False)
+        self.hear("I am here", "Je suis ici")
+        self.push(text="I am here with you")
+        self.assertEqual((self.chatted, self.public), ([], []))
+        self.translator.answer("Je suis ici avec toi")
+        self.assertEqual(self.public, [("I am here with you", "Je suis ici avec toi")])
+
+    def test_only_english_when_the_person_did_not_choose_both(self) -> None:
+        self.both("en", "fr")
+        self.change(vrchat_second=False)
+        self.hear("I am here", "Je suis ici")
+        self.push(text="I am here with you", final=False)
+        self.assertEqual(self.chatted, [(1, "I am here")])      # it does not wait for the French words
+        self.translator.answer("Je suis ici avec toi")
+        self.assertEqual(self.chatted, [(1, "I am here")])
+        self.assertEqual(self.shown[-1], ("I am here with you", "Je suis ici avec toi", False))   # the window has both
+        self.push(text="I am here with you")
+        self.assertEqual(self.public, [("I am here with you",)])
+        self.both("fr", "en")
+        self.hear("I am here", "Je suis ici", 2)
+        self.hear("I am here with", "Je suis ici avec", 2)
+        self.assertEqual(self.chatted[1:], [(2, "Je suis ici")])
+
+    def test_the_second_line_does_not_go_away_when_the_sentence_ends(self) -> None:
+        self.both("en", "fr")
+        self.hear("I am here", "Je suis ici")
+        self.push(text="I am here now")
+        self.assertEqual(self.shown[-1], ("I am here now", "Je suis ici", True))
+        self.assertEqual(self.public, [])                       # VRChat waits for the finished French
+        self.translator.answer("Je suis ici maintenant")
+        self.assertEqual(self.shown[-1], ("I am here now", "Je suis ici maintenant", True))
+        self.assertEqual(self.public, [("I am here now", "Je suis ici maintenant")])
+
+    def test_english_does_not_wait_for_a_translator_that_does_not_work(self) -> None:
+        self.both("en", "fr")
+        self.hear("I am here now", None)
+        self.hear("I am here now with", None)
+        self.assertEqual(self.chatted, [(1, "I am here now")])
+        self.translator.ready = False
+        self.push(text="I am here now with you", final=False)
+        self.assertEqual(self.chatted[1:], [(1, "I am here now with")])
+        self.assertEqual(self.shown[-1][0], "I am here now with you")
+
+    def test_another_second_language_in_the_middle_of_a_sentence(self) -> None:
+        self.both("en", "fr")
+        self.hear("I am here", "Je suis ici")
+        self.both("en", "es")
+        self.push(text="I am here now")
+        self.assertEqual([(second, final) for _, second, final in self.shown[-2:]], [("…", False), ("…", True)])
+
+    def test_french_above_english(self) -> None:
+        self.both("fr", "en")
+        self.hear("I am here now", "Je suis ici maintenant")
+        self.hear("I am here now with", "Je suis ici maintenant avec")
+        self.assertEqual(self.chatted, [(1, "Je suis ici maintenant", "I am here now")])
+
+    def test_a_second_language_only_in_the_window(self) -> None:
+        self.both("en", "ko")                                   # its first words are not good enough for VRChat
+        self.hear("I am here now", "나는 지금 여기 있어")
+        self.hear("I am here now with", "나는 지금 여기 함께 있어")
+        self.assertEqual(self.chatted, [(1, "I am here now")])
+        self.assertTrue(self.shown[-1][1].startswith("나는 지금 여기"))
+        self.both("fr", "es")                                   # one translation at a time
+        self.hear("I am here now", "Je suis ici maintenant", 2)
+        self.assertEqual((self.shown[-1], self.translator.requests()), (("Je suis ici maintenant", "…", False), []))
+
+    def test_without_live_translation_everything_is_as_before(self) -> None:
+        self.both("en", "fr")
+        self.change(live_translate=False)
+        self.push(text="I am here now", final=False)
+        self.push(text="I am here now with", final=False)
+        self.assertEqual((self.translator.requests(), self.chatted), ([], [(1, "I am here now")]))
+        self.assertEqual(self.shown[-1], ("I am here now with", "…", False))
+
+    def test_live_words_never_pass_an_older_line(self) -> None:
+        self.push(1, "Hello")                                   # its translation is not there yet
+        self.controller._chat_translated(words(2, "I am here now"), "Je suis ici", "fr")
+        self.assertEqual(self.chatted, [])
+        self.translator.answer("Salut")
+        self.controller._chat_translated(words(2, "I am here now"), "Je suis ici", "fr")
+        self.assertEqual(self.chatted, [(2, "Je suis ici")])
+
+
 class TroubleTest(unittest.TestCase):
     def setUp(self) -> None:
         self.told: list[bool] = []

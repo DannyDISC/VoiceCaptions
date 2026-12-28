@@ -92,6 +92,10 @@ ARABIC_LETTERS = frozenset(("ar", "fa", "ur", "ug", "sd", "ps", "ckb", "kk"))
 # No live translation: these need about two word parts for each English letter, and "mn" does not work well.
 FINISHED_ONLY = frozenset("mn lo km or my".split())
 
+# A sentence in these languages mostly grows at its end, so its first words are good for the VRChat chatbox while
+# someone still talks. In the others (Korean, Japanese, German ...) the end can turn the whole sentence around.
+LIVE_CHAT = frozenset("en fr es it pt ca gl ro ru uk be bg mk pl cs sk sl hr sr sv da no nn id ms vi el".split())
+
 # The languages of the normal Windows voices (Microsoft, "Appendix A: Supported languages and voices").
 WINDOWS_LANGUAGES = frozenset(
     "ar bg ca zh zh-TR yue hr cs da nl en fi fr de el he hi hu id it ja ko ms nb pl pt ro ru sk sl es sv ta th tr vi"

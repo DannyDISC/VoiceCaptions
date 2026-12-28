@@ -100,6 +100,11 @@ class Steady:
         return "".join(self._shown).rstrip(_ENDS)
 
     @property
+    def sure(self) -> str:
+        """The words that came twice."""
+        return self.text[:len(self.text) - self.tail].rstrip(_ENDS)
+
+    @property
     def tail(self) -> int:
         """How many letters at the end of `text` can still change."""
         return max(0, len(self.text) - len("".join(self._shown[:self._sure]).rstrip()))
@@ -135,9 +140,10 @@ class Load:
 class _Sentence:
     """What is known about the sentence that is spoken now. No repr: its words must never reach the log."""
 
-    def __init__(self, caption: Caption, language: str, english: bool, now: float) -> None:
+    def __init__(self, caption: Caption, language: str, english: bool, under: bool, now: float) -> None:
         self.id, self.started, self.language = caption.id, caption.started, language
         self.english = english          # the English words stand under their translation
+        self.under = under              # or the translation stands under the English words
         self.caption = caption          # the newest English words
         self.steady = Steady(_PACE if language in _VERB_LAST else 0.0)
         self.asked = self.answered = 0  # numbers of the requests
@@ -146,28 +152,54 @@ class _Sentence:
         self.answers: dict[str, str] = {}  # the last two: English words and their translation
 
 
+class SureWords:
+    """The words that came twice in the English lines of someone who still talks."""
+
+    def __init__(self) -> None:
+        self._id, self._steady = 0, Steady()
+        self._now = (0, "")             # the sentence and its sure words, for other threads
+
+    def heard(self, id: int, text: str) -> str:
+        if id != self._id:
+            self._id, self._steady = id, Steady()
+        self._steady.offer(text, 0.0)
+        self._now = id, self._steady.sure
+        return self._now[1]
+
+    def of(self, id: int) -> str:
+        now = self._now
+        return now[1] if now[0] == id else ""
+
+
 class LiveTranslation:
     """Knows the sentence that is spoken now. While its lock is held, nothing waits and nobody is called."""
 
     def __init__(self, show: Callable[[Caption], None], tell: Callable[[bool], None],
                  clean: Callable[[str, str], str] = lambda source, result: result,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 share: Callable[[Caption, str, str], None] = lambda caption, words, language: None) -> None:
         """`show` gets the words for the window, `tell` whether live translation pauses, `clean` takes away
-        what only a finished line needs."""
+        what only a finished line needs. `share` gets the translated words that came twice and their language."""
+        self._share = share
         self._show, self._tell, self._clean, self._clock = show, tell, clean, clock
         self._lock = threading.Lock()
         self._sentence: _Sentence | None = None
         self._next = float("-inf")      # the earliest moment for the next request
         self._load = Load()
 
-    def heard(self, caption: Caption, text: str, language: str, translator, english: bool = False) -> None:
-        """Newer English words. `text` is without the notes of the program (speech thread)."""
+    def heard(self, caption: Caption, text: str, language: str, translator, english: bool = False,
+              under: bool = False) -> bool:
+        """Newer English words. `text` is without the notes of the program (speech thread).
+
+        `under`: English is the first language, so its words never wait, and the translation stands under them.
+        True when `share` comes for these words later.
+        """
         now, number = self._clock(), 0
         with self._lock:
             sentence = self._sentence
             if sentence is None or (sentence.id, sentence.started, sentence.language) != (
                     caption.id, caption.started, language):
-                sentence = self._sentence = _Sentence(caption, language, english, now)
+                sentence = self._sentence = _Sentence(caption, language, english, under, now)
             sentence.caption = caption
             waits = sentence.asked > sentence.answered
             can = (bool(text) and language not in FINISHED_ONLY and translator is not None and translator.ready
@@ -178,7 +210,9 @@ class LiveTranslation:
                 self._next = now + _REST * translator.live_seconds
             # Translated words stay, but the line must never stand still while someone talks.
             english = (now - sentence.changed >= _STILL if sentence.translated else waits or not number)
-            if english:
+            if under:
+                english, caption = True, replace(caption, second=sentence.steady.text)
+            elif english:
                 sentence.translated, sentence.changed = False, now
         if english:
             self._show(caption)
@@ -186,10 +220,11 @@ class LiveTranslation:
             done = partial(self._answer, sentence, number, text, translator)
             if not translator.submit(text, language, done, "live"):
                 done(None)
+        return under and bool(number)
 
     def _answer(self, sentence: _Sentence, number: int, text: str, translator, result: str | None) -> None:
         """The translation, or None when it did not work (any thread)."""
-        now, news, told = self._clock(), None, None
+        now, news, told, sure, heard = self._clock(), None, None, "", None
         with self._lock:
             before = self._load.paused
             if self._load.answered(translator.live_seconds, now):
@@ -198,20 +233,27 @@ class LiveTranslation:
                 told = self._load.paused
             if sentence is self._sentence and number > sentence.answered:
                 sentence.answered = number
+                if sentence.under:
+                    heard = sentence.caption    # its English words waited for this answer, also when it is none
                 if result:
                     sentence.changed = now      # also when its words are held back for a moment: more will come
                     sentence.answers = dict([*sentence.answers.items(), (text, result)][-2:])
                     new = sentence.steady.offer(self._clean(text, result), now)
                     if (new or not sentence.translated) and sentence.steady.text:
                         sentence.translated = True
-                        news = replace(sentence.caption, text=sentence.steady.text, tail=sentence.steady.tail,
-                                       second=text if sentence.english else "")
-                elif not sentence.translated:
+                        heard = sentence.caption
+                        news = (replace(heard, second=sentence.steady.text) if sentence.under else
+                                replace(heard, text=sentence.steady.text, tail=sentence.steady.tail,
+                                        second=text if sentence.english else ""))
+                elif not sentence.translated and not sentence.under:
                     news = sentence.caption
+                sure = sentence.steady.sure
         if told is not None:
             self._tell(told)
         if news:
             self._show(news)
+        if heard and (sure or sentence.under):
+            self._share(heard, sure, sentence.language)
 
     def end(self, caption: Caption, text: str, language: str) -> tuple[str | None, bool]:
         """The sentence is finished. Its translation, when it is there already, and whether the window shows

@@ -811,6 +811,65 @@ class Reply(WindowCase):
         self.assertNotIn("Discord", note())
         self.assertIn("Everyone near you", note())
 
+    def test_words_of_people_who_still_talk(self):
+        w = self.make()
+        w.open_settings()
+        row = w.settings_page.switches["vrchat_live"]
+        self.assertFalse(w.settings.vrchat_live)
+        self.assertEqual((row.isEnabled(), row.note), (False, "First turn on the switch above."))
+        w.settings_page.switches["vrchat_captions"].click()
+        self.assertTrue(row.isEnabled())
+        for words in ("Everyone near you", "can be wrong", "replies go first"):
+            self.assertIn(words, row.note)
+        row.click()
+        self.assertTrue(w.settings.vrchat_live)
+        self.assertTrue(w.settings.chats_live())
+        w._change("caption_language", "de")
+        self.assertFalse(row.isEnabled() or w.settings.chats_live())
+        self.assertIn("Not for German", row.note)
+        w._change("caption_language", "fr")
+        self.assertEqual((row.isEnabled(), row.note), (False, "First turn on Translate words while people talk."))
+        w._change("live_translate", True)
+        self.assertNotIn("comes only", row.note)
+        w._change("caption_second", True)
+        w._change("vrchat_second", True)
+        for first, second, words in (("fr", "en", ""), ("en", "fr", ""), ("fr", "es", "Spanish comes only with"),
+                                     ("en", "ko", "Korean comes only with")):
+            w._change("caption_language", first)
+            w._change("caption_second_language", second)
+            self.assertIn(words, row.note)
+            self.assertEqual("comes only" in row.note, bool(words))
+            self.assertTrue(w.settings_page.switches["live_translate"].isEnabled())
+        w._change("caption_second_language", "en")
+        self.assertIn("Not needed", w.settings_page.switches["live_translate"].note)
+        w._change("caption_language", "fr")
+        w._change("live", False)
+        self.assertEqual(row.note, "First turn on Show words while people talk.")
+
+    def test_two_languages_while_people_talk_are_an_experiment(self):
+        w = self.make(vrchat_captions=True, caption_second=False, live_translate=True)
+        w.open_settings()
+        row, finished = (w.settings_page.switches[name] for name in ("vrchat_second", "vrchat_captions"))
+        self.assertEqual((row.isEnabled(), row.note), (False, "Only for two caption languages."))
+        w._change("caption_second_language", "fr")
+        w._change("caption_second", True)
+        self.assertFalse(row.isEnabled())
+        self.assertIn("finished captions have both", row.note)
+        self.assertIn("Sends English and French.", finished.note)
+        w._change("vrchat_live", True)
+        self.assertTrue(row.isEnabled())
+        self.assertIn("(experimental)", row.title)
+        self.assertIn("VRChat gets only English, and French stays in your window", row.note)
+        self.assertNotIn("French", finished.note)
+        row.click()
+        self.assertTrue(w.settings.vrchat_second)
+        self.assertIn("Sends English and French.", finished.note)
+        w._change("caption_language", "de")     # no live words in German
+        self.assertFalse(row.isEnabled())
+        self.assertIn("Sends German and French.", finished.note)
+        w._change("vrchat_captions", False)
+        self.assertEqual((row.isEnabled(), row.note), (False, "First turn on Also send finished captions."))
+
     def test_hidden_without_vrchat(self):
         w = self.make(vrchat=False)
         self.assertFalse(w.reply.isVisible())
@@ -1551,7 +1610,7 @@ class SettingsPages(WindowCase):
         w = self.make()
         w.open_settings()
         for name, row in w.settings_page.switches.items():
-            if name in ("live_translate", "speak_send"):
+            if name in ("live_translate", "speak_send", "vrchat_live", "vrchat_second"):
                 continue   # dimmed now, see the tests for them
             before = getattr(w.settings, name)
             count = len(w.changes)
@@ -1568,7 +1627,7 @@ class SettingsPages(WindowCase):
             self.assertEqual(getattr(w.settings, name), before, name)
             self.assertIs(w.pages.currentWidget(), w.settings_page, name)
         self.assertEqual(set(w.settings_page.switches), {"voice", "voice_slow", "vr_panel", "caption_second", "live", "safe_graphics", "on_top", "show_language", "vrchat", "vrchat_captions",
-            "vrchat_sounds", "sounds", "xs_sounds", "xs_captions", "xs_trouble", "live_translate", "check_updates",
+            "vrchat_live", "vrchat_second", "vrchat_sounds", "sounds", "xs_sounds", "xs_captions", "xs_trouble", "live_translate", "check_updates",
             "captions", "speak", "speak_send"})
 
     def test_second_caption_language(self):
@@ -1598,7 +1657,7 @@ class SettingsPages(WindowCase):
 
     def test_the_warning_names_the_languages_that_are_sent(self):
         note = "VRChat may not show this language well."
-        out = "is left out when it comes late or does not fit."
+        out = "is left out when it comes late or when people talk fast."
         english = "If translation fails, English stays out of the chatbox."
         w = self.make(source="app:VRChat.exe")
         for first, second, words in (

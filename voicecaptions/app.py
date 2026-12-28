@@ -28,8 +28,8 @@ import onnxruntime  # after PySide6, which brings the Visual C++ files that it n
 from . import __version__, ai_voice, engines, found_voice, pc, problem_log, translation_files
 from .audio import AudioCapture, list_microphones, list_sources
 from .events import AiVoiceState, Caption, FoundVoice, FoundVoices, Reply, SoundEvent, Spoken, VoiceState
-from .languages import CAPTION_LANGUAGES, WINDOWS_LANGUAGES, code_of, ready_phrase
-from .live import LiveTranslation
+from .languages import CAPTION_LANGUAGES, LIVE_CHAT, WINDOWS_LANGUAGES, code_of, ready_phrase
+from .live import LiveTranslation, SureWords
 from .mic import Microphone
 from .problem_log import ProblemLog
 from .settings import Settings
@@ -62,6 +62,7 @@ NOT_UPDATED = "The update could not start. Your version did not change. Please o
 # VRChat and XSOverlay cannot change a text later, so they wait a moment for the second caption language: at most this
 # many seconds after the first one. The window does not wait.
 SECOND_SECONDS = {"vrchat": 2.0, "xsoverlay": 0.5}
+LIVE_CHAT_WORDS = 3    # VRChat gets no shorter start of a sentence
 TROUBLE_AFTER = 5.0    # seconds without captions, then XSOverlay says it: a deaf person cannot know that people talk
 TROUBLE_AGAIN = 180.0  # seconds before it may say so again
 SECOND_IS_SLOW = 1.0  # and not at all while the middle of the last answers in that language took longer than this
@@ -142,6 +143,8 @@ class _Spoken(_Words):
         self.early = early                   # the window shows the English words while the first language comes
         self.started = self.first_at = time.monotonic()  # first_at: when the first language was there
         self.shown: Caption | None = None    # what the window has
+        self.both = False                    # VRChat gets both languages
+        self.before = ""                     # the live words in the second language, until the finished ones come
         self.decided: set[str] = set()       # the outputs that do not wait for more words, see SECOND_SECONDS
         self.showing = threading.Lock()      # guards the answers. The newest state must reach the window last
 
@@ -167,12 +170,14 @@ class _Spoken(_Words):
         return "" if words.casefold() == without_source(self.text, self.main()).casefold() else words
 
     def public(self) -> list[str]:
-        """Only the chosen languages that worked: English is never there because of an error. In public retain only
-        the literal strong words next to their translation, never the entire English copy."""
+        """The words for VRChat: the first language, and the second one, see Settings.chats_both(). Only languages that
+        worked: English is never there because of an error. In public retain only the literal strong words next to
+        their translation, never the entire English copy."""
         words = [without_source(self.text, self.answers.get(code) or "") for code in self.codes]
         more = [each for place, each in enumerate(words[1:], 1)
                 if each and each.casefold() not in map(str.casefold, words[:place])]
-        return [*filter(None, [public_translation(self.text, self.answers.get(self.codes[0]) or "")]), *more]
+        return [*filter(None, [public_translation(self.text, self.answers.get(self.codes[0]) or "")]),
+                *(more if self.both else ())]
 
 
 class _Trouble:
@@ -316,7 +321,8 @@ class Controller:
         self._second_took: deque[float] = deque(maxlen=5)  # seconds that the second language came after the first one
         self._live_lock = threading.Lock()
         self._live: Caption | None = None       # the last words in the window of someone who still talks
-        self._live_words = LiveTranslation(self._show_live, self._on_busy, without_source)
+        self._live_words = LiveTranslation(self._show_live, self._on_busy, without_source, share=self._chat_translated)
+        self._sure_words = SureWords()          # the same for English captions
         self._safe = False                      # the speech AI had to turn on the safe graphics mode
         self._trouble = _Trouble(self._tell_trouble)
 
@@ -386,6 +392,13 @@ class Controller:
                 self.settings = new
                 if new_sharing:
                     self._forget_spoken()  # a delayed translation must not outlive permission to share
+                if old.chats_live() and (new_sharing or not new.chats_live()) and (chatbox := self._chatbox):
+                    chatbox.forget_live()
+                if old.chats_both() and not new.chats_both():  # what waits goes on in the first language
+                    for line in self._spoken["vrchat"]:
+                        line.both = False
+                    if chatbox := self._chatbox:
+                        chatbox.forget_second()
             if new_chatbox:
                 self._chatbox_jobs += 1
             if not new.vrchat:  # off means off: also for the words that still wait
@@ -929,15 +942,23 @@ class Controller:
         text = caption.text.replace(MISSED, "").replace(UNCLEAR, "").strip().removesuffix(UNSURE)
         first, *others = self.settings.caption_languages()
         if not caption.final:
-            if self.settings.live_translate and first != "en":
-                self._live_words.heard(caption, text, first, self._translator, "en" in others)
+            sure = self._sure_words.heard(caption.id, text) if text and "en" in (first, *others) else ""
+            later = False
+            if language := self.settings.live_language():
+                later = self._live_words.heard(caption, text, language, self._translator, "en" in others, first == "en")
             else:
                 self._show_live(caption)
+            if first == "en" and not (later and self.settings.vrchat_second):
+                self._chat_live(caption, {"en": sure})
             return
-        ready, translated = self._live_words.end(caption, text, first)
+        live_code = self.settings.live_language() or first
+        ready, translated = self._live_words.end(caption, text, live_code)
+        before = ""
+        if chatbox := self._chatbox:
+            chatbox.end_live(caption.id)
         with self._live_lock:
             if self._live and self._live.id == caption.id:
-                self._live = None
+                before, self._live = self._live.second, None
         if not text:
             self._caption(caption)
             return
@@ -946,6 +967,7 @@ class Controller:
             s = self.settings
             # No English in between when the window has these words in the caption language already.
             line = _Spoken(caption, text, s.caption_languages(), s.live and translator is not None and not translated)
+            line.before, line.both = before, s.chats_both()
             if "en" in line.codes:
                 line.answers["en"] = text
             for output, on in (("vrchat", s.vrchat and s.vrchat_captions), ("xsoverlay", s.xs_captions and self._xs_free())):
@@ -958,7 +980,7 @@ class Controller:
             if code == "en":
                 continue
             done = partial(self._on_words, line, code, translator)
-            if ready and code == first:
+            if ready and code == live_code:
                 done(ready)  # the last live words were the whole sentence
             elif translator is None or not translator.submit(text, code, done, "caption", place > 0):
                 self._on_words(line, code, None, None)
@@ -986,6 +1008,9 @@ class Controller:
 
     def _give_up(self) -> None:
         """The caption languages changed: no line goes on waiting for a language that nobody wants any more."""
+        with self._live_lock:
+            if self._live:
+                self._live = replace(self._live, second="")
         self._show_live()
         with self._spoken_lock:
             lines = list(self._asked)
@@ -1032,7 +1057,8 @@ class Controller:
         ready = translator is not None and translator.ready
         # Without the first language the English words are in its place, so English has to wait too.
         if second not in line.answers or second == "en" and first not in line.answers:
-            return "", "…" if ready else ""
+            before = line.before if ready and second != "en" else ""
+            return before, "…" if ready and not before else ""
         if line.answers[second]:
             return line.second(), ""
         # When the translator is not ready, the window says that already, once and for all lines.
@@ -1042,8 +1068,8 @@ class Controller:
     def _share(self, line: _Spoken) -> None:
         """Give VRChat and XSOverlay what is ready for them, after there was news about this line.
 
-        They get both languages at once, or after a short wait the first one alone. A line in two languages never
-        leaves before an older one.
+        They get both languages at once, or after a short wait the first one alone. VRChat waits only when it
+        gets both. A line in two languages never leaves before an older one.
         """
         sent = counted = False
         with self._spoken_lock:
@@ -1059,8 +1085,9 @@ class Controller:
                 not self._second_took or _middle(self._second_took) <= SECOND_IS_SLOW)
             for output, lines in self._spoken.items():
                 for old in list(lines):
-                    if output in old.decided or (not quick and old.codes[0] in old.answers
-                                                 and (output != "vrchat" or old.complete() or old.public())):
+                    alone = output == "vrchat" and not old.both
+                    if output in old.decided or old.codes[0] in old.answers and (
+                            alone or not quick and (output != "vrchat" or old.complete() or old.public())):
                         lines.remove(old)
                         sent |= self._give(output, old)
                     elif len(old.codes) > 1:
@@ -1091,6 +1118,26 @@ class Controller:
         chatbox.caption(line.bare(words[0]), *words[1:])
         return True
 
+    def _chat_translated(self, caption: Caption, words: str, language: str) -> None:
+        """The live translation has news: its words that came twice, "" for none (any thread)."""
+        s = self.settings
+        if s.caption_language == "en" and not s.vrchat_second:
+            return  # VRChat has the English words already, and wants no others
+        self._chat_live(caption, {language: words, "en": self._sure_words.of(caption.id)})
+
+    def _chat_live(self, caption: Caption, words: dict[str, str]) -> None:
+        """Words of someone who still talks, for VRChat (any thread). Only those that came twice get here."""
+        words = {code: text for code, text in words.items() if len(text.split()) >= LIVE_CHAT_WORDS}
+        if UNSURE in caption.text:
+            return
+        with self._spoken_lock:  # apply() takes the permission away with the same lock
+            s, chatbox = self.settings, self._chatbox
+            first, *others = s.caption_languages()
+            if (chatbox is not None and not self._closing and s.chats_live() and first in words
+                    and not self._spoken["vrchat"]):  # an older line comes first
+                chatbox.live(caption.id, words[first],
+                             *(words[code] for code in others if s.vrchat_second and code in words and code in LIVE_CHAT))
+
     def _forget_spoken(self) -> None:
         """Nothing that waits for a second language may leave any more. Called with the lock held."""
         for lines in self._spoken.values():
@@ -1112,7 +1159,7 @@ class Controller:
             self._share(waiting[-1][1])
         text = f"{event.emoji} {event.label}"
         if chatbox is not None and s.vrchat and s.vrchat_sounds:
-            chatbox.caption(text)
+            chatbox.caption(text, spoken=False)
             self._check_vrchat()
         if xsoverlay is not None and s.xs_sounds and self._xs_free():
             xsoverlay.notify(text, "", 2.0)
@@ -1373,7 +1420,9 @@ def set_up_log(root: Path) -> None:
 
 def choices(s: Settings) -> str:
     """What is on, for the log. No names, and no language: it can say where a person comes from."""
-    on = {"captions": s.captions, "live words": s.live, "live translation": s.live_translate, "sounds": s.sounds,
+    on = {"captions": s.captions, "live words": s.live, "live translation": s.live_translate,
+          "live words in VRChat": s.vrchat_live, "two languages in VRChat": s.vrchat_second,
+          "sounds": s.sounds,
           "translator": s.needs_translator(), "VRChat": s.vrchat, "microphone": s.speak, "voice": s.voice,
           "VR panel": s.vr_panel, "safe graphics": s.safe_graphics}
     return f"AI {s.model}, engine {s.graphics}, on: {', '.join(name for name, value in on.items() if value) or 'nothing'}"

@@ -38,7 +38,7 @@ from .events import (
     AiVoiceState, Caption, FoundVoice, FoundVoices, LogNews, Reply, SoundEvent, Source, Spoken, Voice, VoiceState,
 )
 from .languages import (
-    AI_VOICES, ARABIC_LETTERS, CAPTION_LANGUAGES, FINISHED_ONLY, GRAPHICS_ENGINES, WINDOWS_LANGUAGES, choose,
+    AI_VOICES, ARABIC_LETTERS, CAPTION_LANGUAGES, FINISHED_ONLY, GRAPHICS_ENGINES, LIVE_CHAT, WINDOWS_LANGUAGES, choose,
     PHRASES, code_of, has_ready_phrases, voices_for,
 )
 from .settings import (
@@ -2550,6 +2550,8 @@ class SettingsPage(Page):
         self.replies.clicked.connect(self.open_replies)
         box.addWidget(self.replies)
         self._switch(box, "vrchat_captions", "Also send finished captions", self.PUBLIC, warning=True)
+        self._switch(box, "vrchat_live", "Also send words while people talk", self.PUBLIC, warning=True)
+        self._switch(box, "vrchat_second", "Both languages while people talk (experimental)", self.PUBLIC, warning=True)
         self._switch(box, "vrchat_sounds", "Also send sound labels", self.PUBLIC, warning=True)
 
         box = self.card("Computer voice", "A computer voice says your typed words, so people hear you in VRChat.")
@@ -2782,27 +2784,50 @@ class SettingsPage(Page):
         same = s.caption_second and s.caption_second_language == s.caption_language
         self.second.set_note(_about(s.caption_second_language, AGAIN if same else ""))
         self.second.setEnabled(s.captions and s.caption_second)
-        translated = s.live and s.live_translate and s.caption_language not in ("en", *FINISHED_ONLY)
+        # The language that live translation is for: with English above, the one under it.
+        language = codes[0] if codes[0] != "en" else codes[-1]
+        translated = s.live and s.live_translate and codes[0] not in ("en", *FINISHED_ONLY)
         live = ("Dim words can still change, the darker ones most." if translated else
                 "Dim words can still change." if s.caption_language == "en" else "Dim words stay in English.")
         self.switches["live"].set_note(live + " White words are done. (?) means the words may be wrong.")
         self.switches["live"].setEnabled(s.captions or speaks)
         row = self.switches["live_translate"]
-        row.setEnabled(s.captions and s.live and s.caption_language not in ("en", *FINISHED_ONLY))
-        row.set_note("Not needed: your captions are in English." if s.caption_language == "en" else
-                     f"{CAPTION_LANGUAGES[s.caption_language]} is too slow for this." if s.caption_language in FINISHED_ONLY
+        row.setEnabled(s.captions and s.live and language not in ("en", *FINISHED_ONLY))
+        row.set_note("Not needed: your captions are in English." if language == "en" else
+                     f"{CAPTION_LANGUAGES[language]} is too slow for this." if language in FINISHED_ONLY
                      else "First turn on the switch above." if not s.live else
                      "More work for the graphics card. If a game gets slow or VR stops, turn this off.")
         for name in ("vrchat_captions", "vrchat_sounds"):
             self.switches[name].setEnabled(s.vrchat and s.captions)
+        row, language = self.switches["vrchat_live"], CAPTION_LANGUAGES[s.caption_language]
+        good = s.caption_language in LIVE_CHAT
+        row.setEnabled(s.vrchat and s.captions and s.vrchat_captions and good and s.live
+                       and (s.live_translate or s.caption_language == "en"))
+        row.set_note("First turn on the switch above." if not s.vrchat_captions else
+                     f"Not for {language}: the end of a sentence can change its start too much. VRChat gets the finished "
+                     "captions." if not good else
+                     f"First turn on {'Show' if not s.live else 'Translate'} words while people talk." if not row.isEnabled()
+                     and s.vrchat and s.captions else
+                     f"{self.PUBLIC} Unfinished words can be wrong. The finished caption comes after them. Your typed "
+                     "replies go first." + (f" {CAPTION_LANGUAGES[codes[1]]} comes only with the finished caption."
+                                            if s.vrchat_second and codes[1:] and not (
+                                                codes[1] in LIVE_CHAT and codes[1] in ("en", s.live_language())) else ""))
+        row = self.switches["vrchat_second"]
+        row.setEnabled(s.chats_live() and bool(codes[1:]))
+        row.set_note("First turn on Also send finished captions." if not s.vrchat_captions else
+                     "Not needed now: finished captions have both languages." if not s.chats_live() and codes[1:] else
+                     "Only for two caption languages." if not codes[1:] else
+                     f"This is a test. It is hard to read and changes quickly. Off: VRChat gets only {_names(codes)[0]}, and "
+                     f"{_names(codes)[1]} stays in your window.")
         self.replies.set_note(f"To {' + '.join(replies)}" if replies else "Off")
         self.replies.setEnabled(s.vrchat)
+        codes = codes if s.chats_both() else codes[:1]
         warning, names = [self.PUBLIC], _names(codes)
         if codes != ["en"]:
             warning.append(f"Sends {' and '.join(names)}.")
             warning += [f"{name}: {NOT_WELL}" if names[1:] else NOT_WELL
                         for code, name in zip(codes, names) if code in ARABIC_LETTERS]
-            warning += [f"{name} is left out when it comes late or does not fit." for name in names[1:]]
+            warning += [f"{name} is left out when it comes late or when people talk fast." for name in names[1:]]
             if "en" not in codes:
                 warning.append("If translation fails, English stays out of the chatbox.")
         if s.source != "app:VRChat.exe":
@@ -3207,8 +3232,9 @@ class CaptionWindow(QWidget):
             missing = " ".join(effect for effect in effects if effect not in message)
             message = (message or short) + ("\n" + missing if missing else "")
         busy = ""
-        if state == "ready" and self._live_busy and self.settings.live_translate and codes[0] != "en":
-            busy = "The graphics card is busy. Words are in English until a line is finished."
+        if state == "ready" and self._live_busy and self.settings.live_language():
+            only = "only in" if codes[0] == "en" else "in"
+            busy = f"The graphics card is busy. Words are {only} English until a line is finished."
         page = self.settings_page
         self._translator_notice = notice
         self.translation_notice.setText(notice or busy)

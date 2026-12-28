@@ -1,12 +1,15 @@
 """The packets are read back here byte by byte with the rules of OSC 1.0, not with the code under test."""
 
 import random
+import re
 import socket
 import struct
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "libs"), str(ROOT)]
@@ -274,7 +277,7 @@ class Sending(unittest.TestCase):
         with self.box._wake:   # stop comes before the sending thread can wake up
             self.box._typing_wanted = False
             self.box._typed.append(("bye", True))
-            self.box._captions.append("caption")
+            self.box._captions.append(("caption", "", True))
             self.box._running = False
         self.box.stop()
         self.assertEqual([(a, v) for _, a, v in self.receive(0.3)],
@@ -295,35 +298,18 @@ class Sending(unittest.TestCase):
         numbers = [int(line.split()[-1]) for line in lines]
         self.assertEqual(numbers, list(range(numbers[0], 100)), "in order, only old ones are gone")
 
-    def test_a_second_language_only_uses_free_room(self):
+    def test_waiting_lines_share_a_message_when_they_fit(self):
         self.box.caption("Salut !", "안녕!")
         self.assertEqual([v for _, _, v in self.receive(0.3)], [["Salut !\n(안녕!)", True, False]])
         texts = []
         with self.box._wake:   # nothing leaves by itself now
-            for words in ((("Salut !", "안녕!"), ("💨 Fart",)),              # a sound label fits beside it
-                          (("a" * 100, "b" * 60),),                         # too long together
-                          (("a" * 90, "b" * 9), ("c" * 90, "d" * 9)),       # another line waits
-                          (("un", "하나"), ("deux", "둘")),
-                          (("e " * 100, "too long"),)):
+            for words in ((("Salut !", "안녕!"), ("💨 Fart",)), (("a" * 90,), ("c" * 90,)), (("un", "하나"), ("deux", "둘"))):
                 for each in words:
                     self.box.caption(*each)
                 self.box._caption_at = 0
                 while self.box._captions:
                     texts.append(self.box._next_job(time.monotonic())[0][1])
-        self.assertEqual(texts[:5], ["Salut !\n(안녕!)\n💨 Fart", "a" * 100, "a" * 90, "c" * 90 + "\n(" + "d" * 9 + ")",
-                                     "un\n(하나)\ndeux\n(둘)"])
-        self.assertNotIn("too long", " ".join(texts[5:]))
-
-    def test_a_second_language_never_costs_words_of_the_first_one(self):
-        with self.box._wake:
-            for number in range(20):
-                self.box.caption(f"caption number {number}", "x" * 100)
-            left = [words for words, _ in self.box._captions]
-            self.box._captions.clear()
-            for number in range(20):
-                self.box.caption(f"caption number {number}")
-            self.assertEqual(left, [words for words, _ in self.box._captions])
-            self.box._captions.clear()
+        self.assertEqual(texts, ["Salut !\n(안녕!)\n💨 Fart", "a" * 90, "c" * 90, "un\n(하나)\ndeux\n(둘)"])
 
     def test_typed_message_passes_waiting_captions(self):
         for i in range(30):
@@ -364,6 +350,377 @@ class Sending(unittest.TestCase):
         self.assertEqual(self.receive(0.3)[-1][1:], ("/chatbox/typing", [False]))
         self.box.say("late")  # harmless
         self.assertEqual(self.receive(0.2), [])
+
+
+class PretendedBox(VRChatChatbox):
+    """The real rules with a pretended clock. It has no thread and sends nothing."""
+
+    def __init__(self, clock):
+        with mock.patch.object(threading.Thread, "start"):
+            super().__init__()
+        self._socket.close()
+        self.clock, self.sent = clock, []
+
+    def _send(self, packet):
+        address, _, values = read_osc(packet)
+        if address == "/chatbox/input":
+            self.sent.append((self.clock[0], *values))
+        return True
+
+    def run(self, seconds):
+        end = self.clock[0] + seconds
+        while self.clock[0] < end:
+            while self._next_step():
+                pass
+            self.clock[0] = round(self.clock[0] + 0.02, 2)
+
+    def _next_step(self):
+        before = len(self.sent), self._typing_sent
+        with mock.patch.object(self._wake, "wait"):
+            self._step()
+        return before != (len(self.sent), self._typing_sent)
+
+    @property
+    def texts(self):
+        return [text for _, text, *_ in self.sent]
+
+
+class LiveWords(unittest.TestCase):
+    def setUp(self):
+        self.clock = [100.0]
+        patch = mock.patch.object(vrchat, "time", mock.Mock(monotonic=lambda: self.clock[0]))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.box = PretendedBox(self.clock)
+
+    def test_words_grow_and_the_finished_line_comes_last(self):
+        self.box.live(1, "I went to")
+        self.box.run(1)
+        self.box.live(1, "I went to the lake")
+        self.box.run(2)
+        self.box.end_live(1)
+        self.box.caption("I went to the lake today.")
+        self.box.live(1, "I went to the lake today and")   # too late: this sentence is finished
+        self.box.run(5)
+        self.assertEqual(self.box.texts, ["I went to …", "I went to the lake …", "I went to the lake today."])
+        self.assertEqual([sound for *_, sound in self.box.sent], [False] * 3)
+        times = [at for at, *_ in self.box.sent]
+        self.assertAlmostEqual(times[1] - times[0], 2.0, delta=0.05)
+        self.assertGreaterEqual(times[2] - times[1], 1.49)
+
+    def test_words_are_only_added(self):
+        self.box.live(1, "I went to")
+        self.box.run(3)
+        for text in ("I went to", "I want two cats", "I went", ""):
+            self.box.live(1, text)
+            self.box.run(3)
+        self.assertEqual(self.box.texts, ["I went to …"])
+
+    def test_waiting_words_that_became_wrong_are_not_sent(self):
+        self.box.live(1, "I went to")
+        self.box.run(0.1)
+        self.box.live(1, "I went to the lake")
+        self.box.run(0.1)
+        self.box.live(1, "I want two cats now")
+        self.box.run(5)
+        self.assertEqual(self.box.texts, ["I went to …"])
+
+    def test_both_languages_while_people_talk(self):
+        self.box.live(1, "I went to")
+        self.box.run(0.1)
+        self.box.live(1, "I went to the lake", "Je suis allé au")
+        self.box.run(2)
+        self.box.live(1, "I went to the lake", "Je suis allé au lac")          # only one of them grows
+        self.box.run(2)
+        self.box.live(1, "I went to the lake today", "Il est parti hier")      # the other one waits for the finished line
+        self.box.run(2)
+        self.box.end_live(1)
+        self.box.caption("I went to the lake today.", "Je suis allé au lac aujourd'hui.")
+        self.box.run(2)
+        self.box.live(2, "and then we", "et puis nous")
+        self.box.run(3)
+        self.assertEqual(self.box.texts, [
+            "I went to …", "I went to the lake …\n(Je suis allé au …)", "I went to the lake …\n(Je suis allé au lac …)",
+            "I went to the lake today …\n(Je suis allé au lac …)",
+            "I went to the lake today.\n(Je suis allé au lac aujourd'hui.)",
+            "I went to the lake today.\n(Je suis allé au lac aujourd'hui.)\nand then we …\n(et puis nous …)"])
+
+    def test_the_second_language_of_the_last_line_goes_first_when_there_is_no_room(self):
+        first, second = "I went to the lake with all of my friends early today", "Je suis allé au lac avec tous mes amis aujourd'hui"
+        self.box.caption(first, second)
+        self.box.run(0.1)
+        self.box.live(2, "and then we saw", "et puis nous avons vu")
+        self.box.run(3)
+        self.assertEqual(self.box.texts, [f"{first}\n({second})", f"{first}\nand then we saw …\n(et puis nous avons vu …)"])
+        self.assertGreaterEqual(self.box.sent[1][0] - self.box.sent[0][0], 2.0)
+
+    def test_newer_words_without_a_translation_keep_the_one_that_waits(self):
+        self.box.live(1, "one two three", "un deux trois")
+        self.box.run(0.1)
+        self.box.live(1, "one two three four five", "un deux trois quatre")
+        self.box.live(1, "one two three four five six")
+        self.box.run(3)
+        self.assertEqual(self.box.texts[1:], ["one two three four five six …\n(un deux trois quatre …)"])
+
+    def test_another_language_in_the_middle_of_a_sentence(self):
+        for new in (("one two three four", "uno dos tres"), ("one two three four", ""), ("uno dos tres", "one two three")):
+            self.box.live(1, "one two three", "un deux trois")
+            self.box.run(3)
+            self.box.forget_captions()
+            self.box.live(1, *new)
+            self.box.run(3)
+            self.assertEqual(self.box.texts[-1], f"{new[0]} …" + (f"\n({new[1]} …)" if new[1] else ""))
+            self.box.forget_captions()
+
+    def test_long_live_words_show_the_end_of_both(self):
+        first, second = (" ".join(f"{word}{i}" for i in range(30)) for word in ("one", "deux"))
+        self.box.live(1, first, second)
+        self.box.run(1)
+        text, = self.box.texts
+        self.assertTrue(fits(text))
+        for part, last in zip(text.split("\n"), ("one29 …", "deux29 …)")):
+            self.assertTrue(part.endswith(last))
+            self.assertIn("… ", part[:4])
+            self.assertGreater(len(part), 50)
+        self.box.live(2, "a" * 200, "b" * 200)      # one word each: nothing can go
+        self.box.run(3)
+        self.assertTrue(fits(self.box.texts[-1]))
+
+    def test_a_long_line_has_a_part_of_both_languages_in_each_message(self):
+        first, second = (" ".join(f"{word}{i}" for i in range(20)) for word in ("one", "deux"))
+        self.box.caption(first, second)
+        self.box.run(12)
+        self.assertGreater(len(self.box.texts), 1)
+        parts = [text.split("\n") for text in self.box.texts]
+        self.assertTrue(all(len(part) == 2 and part[1].startswith("(") for part in parts))
+        self.assertEqual(" ".join(one for one, _ in parts), first)
+        self.assertEqual(" ".join(two.strip("()") for _, two in parts), second)
+        times = [at for at, *_ in self.box.sent]
+        self.assertGreaterEqual(times[1] - times[0], 2.9)
+
+    def test_split_pair(self):
+        random_ = random.Random(5)
+        words = "I went to the lake нет привет 今日はとても疲れています 안녕하세요 😂💨 ฉันอยู่ที่นี่ extraordinarily".split()
+        for _ in range(400):
+            first, second = (" ".join(random_.choices(words, k=random_.randint(1, 40))) for _ in range(2))
+            parts = vrchat.split_pair(first, second)
+            self.assertTrue(all(fits(vrchat.pair(*part)) and any(part) for part in parts))
+            for whole, place in ((first, 0), (second, 1)):
+                self.assertEqual("".join(part[place] for part in parts).replace(" ", ""), whole.replace(" ", ""))
+        self.assertEqual(vrchat.split_pair("Hi.", ""), [("Hi.", "")])
+        self.assertEqual(vrchat.split_pair("", ""), [])
+        self.assertEqual("".join(first for first, _ in vrchat.split_pair("a" * 400, "b" * 400)), "a" * 400)
+
+    def test_no_second_language_when_too_many_words_wait(self):
+        with self.box._wake:
+            for number in range(3):
+                self.box.caption(f"{number} " + "word " * 15, f"{number} " + "mot " * 15)
+        self.box.run(12)
+        self.assertFalse(any("mot" in text for text in self.box.texts))
+        self.assertEqual("".join(self.box.texts).count("word"), 45)
+
+    def test_one_long_line_keeps_both_languages(self):
+        self.box.caption("word " * 50, "mots " * 50)
+        self.box.run(20)
+        self.assertTrue(all("word" in text and "mots" in text for text in self.box.texts))
+        self.assertEqual(["".join(self.box.texts).count(word) for word in ("word", "mots")], [50, 50])
+
+    def test_a_second_language_costs_no_words_when_a_reply_waits(self):
+        words = []
+        for line in range(9):
+            words += [f"w{line}{place:02d}x" for place in range(16)]
+            if line == 5:
+                self.box.say("ok, one moment please")
+            self.box.caption(" ".join(words[-16:]), "motsx " * 16)
+            self.box.run(4)
+        self.box.run(30)
+        text = " ".join(self.box.texts)
+        self.assertEqual([word for word in words if text.count(word) != 1], [])
+        self.assertEqual(sorted(words, key=text.index), words)
+        self.assertIn("motsx", text)
+
+    def test_the_second_language_is_turned_off_while_lines_wait(self):
+        first = " ".join(f"one{i}" for i in range(40))
+        self.box.live(1, "I am here", "Je suis ici")
+        self.box.run(1)
+        self.box.caption(first, "deux " * 40)
+        self.box.caption("Hello.", "Salut.")
+        self.box.caption("💨 Fart", spoken=False)
+        self.box.live(1, "I am here with", "Je suis ici avec")
+        self.box.forget_second()
+        sent = len(self.box.texts)
+        self.box.run(3)
+        self.box.live(1, "I am here with you", "")
+        self.box.run(12)
+        text = "\n".join(self.box.texts[sent:])
+        self.assertFalse([word for word in ("deux", "Salut", "Je suis", "(") if word in text])
+        self.assertEqual("".join(re.findall(r"one\d+|Hello|Fart", text.split("Fart")[0] + "Fart")), first.replace(" ", "") + "HelloFart")
+        self.assertIn("I am here with you …", text)
+
+    def test_people_need_less_time_for_words_that_they_read_live(self):
+        first = "word " * 26
+        for live, seconds in ((True, 3.0), (False, 6.0)):
+            self.box.run(20)
+            if live:
+                self.box.live(1, first)
+                self.box.run(2)
+                self.box.end_live(1)
+            else:
+                self.box.end_live(2)
+            self.box.caption(first)
+            self.box.run(1)
+            self.box.live(3 if live else 4, "this does not fit under it")
+            self.box.run(5.5)
+            self.assertEqual(self.box.texts[-2:], [first.strip(), "this does not fit under it …"])
+            self.assertAlmostEqual(self.box.sent[-1][0] - self.box.sent[-2][0], seconds, delta=0.05)
+
+    def test_turned_off_the_next_caption_stands_alone_as_always(self):
+        self.box.caption("First line.")
+        self.box.run(2.5)
+        self.box.live(2, "and then we")
+        self.box.run(2)
+        self.box.forget_live()
+        self.box.caption("And then we left.")
+        self.box.run(2)
+        self.assertEqual(self.box.texts, ["First line.", "First line.\nand then we …", "And then we left."])
+
+    def test_only_the_newest_words_leave_and_never_old_ones(self):
+        self.box.caption("Hello.")
+        self.box.run(0.1)
+        for text in ("one two three", "one two three four", "one two three four five"):
+            self.box.live(2, text)
+        self.box.run(3)
+        self.assertEqual(self.box.texts, ["Hello.", "Hello.\none two three four five …"])
+        self.box.typing(True)
+        self.box.live(3, "words that wait too long")
+        self.box.run(7)
+        self.box.typing(False)
+        self.box.run(5)
+        self.assertEqual(len(self.box.sent), 2)
+
+    def test_the_finished_line_stays_above(self):
+        self.box.caption("First line.")
+        self.box.caption("😂 Laugh", spoken=False)
+        self.box.run(3)
+        self.box.live(2, "and then we")
+        self.box.run(3)
+        self.box.end_live(2)
+        self.box.caption("And then we left.")
+        self.box.run(3)
+        self.box.live(3, "so what do")
+        self.box.run(3)
+        self.assertEqual(self.box.texts, ["First line.\n😂 Laugh", "First line.\nand then we …",
+                                          "First line.\nAnd then we left.", "And then we left.\nso what do …"])
+        self.box.run(20)
+        self.box.live(4, "much later he")
+        self.box.run(3)
+        self.assertEqual(self.box.texts[-1], "much later he …")
+
+    def test_a_long_finished_line_gets_its_time(self):
+        line = "word " * 26
+        self.box.caption(line)
+        self.box.run(0.1)
+        self.box.live(2, "this does not fit under it")
+        self.box.run(5)
+        self.box.live(2, "this does not fit under it now")
+        self.box.run(2)
+        self.assertEqual(self.box.texts, [line.strip(), "this does not fit under it now …"])
+        self.assertGreaterEqual(self.box.sent[1][0] - self.box.sent[0][0], 5.99)
+
+    def test_very_long_words_show_their_end(self):
+        self.box.live(1, " ".join(f"word{i}" for i in range(60)))
+        self.box.live(2, "x" * 400)
+        self.box.run(1)
+        self.assertTrue(fits(self.box.texts[0]))
+        self.box.live(3, " ".join(f"word{i}" for i in range(60)))
+        self.box.run(4)
+        self.assertTrue(fits(self.box.texts[-1]))
+        self.assertTrue(self.box.texts[-1].startswith("… word"))
+        self.assertTrue(self.box.texts[-1].endswith("word58 word59 …"))
+
+    def test_typed_words_go_first_and_stay(self):
+        self.box.live(1, "one two three")
+        self.box.run(0.1)
+        self.box.typing(True)
+        self.box.live(1, "one two three four")
+        self.box.run(4)
+        self.assertEqual(len(self.box.sent), 1)      # nothing while the person types
+        self.box.say("My reply")
+        self.box.typing(False)
+        self.box.run(0.1)
+        self.assertEqual(self.box.sent[-1][1:], ("My reply", True, True))
+        said = self.box.sent[-1][0]
+        for i in range(12):
+            self.box.live(1, "one two three four" + " more" * (i + 1))
+            self.box.run(1)
+        self.assertGreaterEqual(self.box.sent[2][0] - said, 8.0)
+
+    def test_off_means_off(self):
+        for off in (self.box.forget_live, self.box.forget_captions, self.box.close):
+            self.box.caption("Hello.")
+            self.box.run(0.1)
+            count = len(self.box.sent)
+            self.box.live(self.clock[0], "words that must not leave")
+            off()
+            self.box.run(5)
+            self.assertEqual(len(self.box.sent), count, off)
+
+    def talk(self, seed, live, both=False, seconds=300):
+        """People talk for five minutes, and the person types now and then."""
+        random_, events, at, number = random.Random(seed), [], 101.0, 0
+        words = "so I was talking to my friend about the new world and he said we should all go there tomorrow".split()
+        finished, typed = {}, {}
+        while at < 100 + seconds:
+            number += 1
+            long = random_.uniform(1.2, 12)
+            said = [random_.choice(words) for _ in range(int(long * 2.6))]
+            other = [word[::-1] + "e" for word in said]
+            for second in range(2, int(long)):
+                now = int(second * 2)
+                events.append((at + second, "live", number, " ".join(said[:now]), " ".join(other[:now - 1])))
+            at += long + 0.8
+            events.append((at, "end", number, f"{number}: {' '.join(said)}", " ".join(other)))
+            if random_.random() < 0.4:
+                at += random_.uniform(1, 8)
+        for i in range(seconds // 25):
+            start = random_.uniform(105, 100 + seconds)
+            events += [(start, "typing", 0, "", ""), (start + 4, "say", 0, f"typed {i}", "")]
+        box = PretendedBox(self.clock)
+        for when, kind, id, text, other in sorted(events):
+            box.run(max(when - self.clock[0], 0))
+            if kind == "live" and live:
+                box.live(id, text, other if both else "")
+            elif kind == "end":
+                if live:
+                    box.end_live(id)
+                box.caption(text, other if both else "")
+                finished[f"{id}:"] = when
+            elif kind == "typing":
+                box.typing(True)
+            elif kind == "say":
+                box.say(text)
+                box.typing(False)
+                typed[text] = when
+        box.run(30)
+        return box, finished, typed
+
+    def test_five_minutes_of_talk(self):
+        for seed, both in ((1, False), (2, False), (3, True), (4, True)):
+            came = {}
+            for live in (False, True):
+                self.clock[0] = 100.0
+                box, finished, typed = self.talk(seed, live, both)
+                times = [at for at, *_ in box.sent]
+                with self.subTest(seed=seed, live=live):
+                    self.assertGreaterEqual(min(b - a for a, b in zip(times, times[1:])), 1.49)
+                    self.assertLessEqual(max(sum(a <= b < a + 5 for b in times) for a in times), 4)
+                    self.assertTrue(all(fits(text) for text in box.texts))
+                    self.assertEqual({sound for _, text, _, sound in box.sent if "typed" not in text}, {False})
+                    self.assertEqual(any(text.endswith(("…", "…)")) for text in box.texts), live)
+                    for text, when in typed.items():
+                        self.assertLess(next(at for at, sent, *_ in box.sent if sent == text) - when, 5.0)
+                    came[live] = sum(any(name in text.split() for text in box.texts) for name in finished)
+            self.assertGreaterEqual(came[True], came[False] - 2, f"finished lines were lost, seed {seed}")
 
 
 class Trouble(unittest.TestCase):
