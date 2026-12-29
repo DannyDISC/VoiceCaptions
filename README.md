@@ -1,9 +1,27 @@
-# Voice Captions
+# Voice Captions: live captions and translation for VRChat and Windows
 
-Live captions for any voice on your PC, plus labels for sounds such as burps, farts and laughs.
-It works with VRChat, Discord, YouTube, games and other programs. Captions can have two languages.
-You can type or speak replies for VRChat, also in up to three other languages at once.
-The speech AI and the translator run on your own PC. Sound and captions stay there. Only your own replies go to VRChat, and captions when you turn that on.
+**Voice Captions writes what people say, while they talk.** It is a free Windows program for deaf and hard of hearing people, and
+for people whose friends speak another language. It works with VRChat, SteamVR, Discord, YouTube, games and every other sound of
+your PC.
+
+![The window of Voice Captions: people speak Japanese, German and Korean, and their words stand there in English and French, with a label for a laugh](https://raw.githubusercontent.com/DannyDISC/VoiceCaptions/main/docs/voice-captions.png)
+
+*The captions in this picture are examples.*
+
+**[Download the newest version](https://github.com/DannyDISC/VoiceCaptions/releases/latest)** (VoiceCaptions.zip, for Windows 11)
+
+## What it can do
+
+- **Live captions (speech to text)** for voices in many languages, with the name of the language beside them.
+- **Translation while people talk**, into one or two languages, for example English, Korean, Japanese, French or Spanish.
+- **VRChat chatbox (OSC):** type or speak a reply, also in up to three other languages at once. If you turn it on, the captions of
+  other people go there too.
+- **Captions in VR:** a panel in SteamVR in front of you, in the room or on your hand, or pop-ups with XSOverlay.
+- **Text to speech:** a computer voice says your typed words in VRChat.
+- **Labels for sounds** such as laughs, knocks, burps and farts.
+- **Private:** the speech AI and the translator run on your own PC. Sound and captions stay there. Only your own replies go to
+  VRChat, and captions when you turn that on.
+- **The program in 9 languages:** English, Deutsch, Español, Français, Português (Brasil), Русский, 日本語, 한국어 and 简体中文.
 
 > **This is a dev version (1.14.0-dev), not a finished program.** Until now it ran on only two PCs: one with
 > AMD Radeon RX 7900 XT, AMD Ryzen 7 7800X3D and Windows 11, and the PC of a tester with **NVIDIA GeForce RTX 4090** and a modern
