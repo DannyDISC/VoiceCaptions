@@ -25,6 +25,7 @@ You need Windows and Python 3.14 (64-bit). See [Build it from the code](README.m
 |---|---|
 | Connects everything | `app.py` |
 | Sound in, speech to text, names of sounds | `audio.py`, `mic.py`, `speech.py`, `sounds.py` |
+| Spelling corrections and name marks | `my_words.py`, `settings.py` |
 | Translation, and live translation | `translation.py`, `translation_files.py`, `languages.py`, `live.py` |
 | The window, and its texts in nine languages | `ui.py`, `worded.py`, `words/` |
 | VRChat chatbox, VR panel, XSOverlay | `vrchat.py`, `vr.py`, `vr_process.py`, `xsoverlay.py` |

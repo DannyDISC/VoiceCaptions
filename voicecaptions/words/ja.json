@@ -624,5 +624,22 @@
 "{n} cm": "{n} cm",
 "Your old version is back.": "前のバージョンに戻りました。",
 "The translator needs these downloads.": "翻訳機能には次のダウンロードが必要です。",
-"{any} for NVIDIA": "{any}（NVIDIA用）"
+"{any} for NVIDIA": "{any}（NVIDIA用）",
+"My words": "マイ単語",
+"Fix a word": "単語を修正",
+"Use the English caption before translation. Only whole words change. Shared captions include your corrections.": "翻訳前の英語字幕を使います。単語全体が一致した場合だけ置き換えます。共有する字幕にも修正が反映されます。",
+"Select the wrong word below or type it in the first box.": "下の誤った単語を選ぶか、最初の欄に入力してください。",
+"Original caption": "元の字幕",
+"The AI writes": "AIの表記",
+"Correct spelling": "正しい表記",
+"Save correction": "修正を保存",
+"Names that call me": "自分の呼び名",
+"Add one spelling at a time. A gold star marks the line here and in VR. It can miss calls or mark the wrong person.": "表記を1つずつ追加します。ここでもVRでも、該当する行に金色の星が付きます。呼びかけを見逃したり、別の人に反応したりすることがあります。",
+"Your name or nickname": "名前やニックネーム",
+"Add name": "名前を追加",
+"This list is full. Delete an entry to add another.": "リストがいっぱいです。追加するには項目を1つ削除してください。",
+"Select a whole word from the original caption.": "元の字幕から単語全体を選んでください。",
+"Check unclear speech again": "不明瞭な音声を再確認",
+"One more try on this PC when there is time. Words marked (?) may be wrong. If speech is often unclear, choose one app and the language people speak.": "余裕があればこのPCでもう一度試します。(?) が付いた言葉は間違っているかもしれません。不明瞭な音声が多い場合は、アプリを1つに絞り、話されている言語を選んでください。",
+"Fix names and mark your name in captions and VR.": "名前の表記を直し、字幕やVRで自分の名前を目立たせます。"
 }

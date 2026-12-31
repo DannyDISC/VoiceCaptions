@@ -624,5 +624,22 @@
 "{n} cm": "{n} cm",
 "Your old version is back.": "Tu versión anterior está de vuelta.",
 "The translator needs these downloads.": "El traductor necesita estas descargas.",
-"{any} for NVIDIA": "{any} para NVIDIA"
+"{any} for NVIDIA": "{any} para NVIDIA",
+"My words": "Mis palabras",
+"Fix a word": "Corregir una palabra",
+"Use the English caption before translation. Only whole words change. Shared captions include your corrections.": "Usa el subtítulo en inglés antes de traducirlo. Solo cambian palabras completas. Los subtítulos compartidos incluyen tus correcciones.",
+"Select the wrong word below or type it in the first box.": "Selecciona la palabra incorrecta o escríbela en el primer campo.",
+"Original caption": "Subtítulo original",
+"The AI writes": "La IA escribe",
+"Correct spelling": "Escritura correcta",
+"Save correction": "Guardar corrección",
+"Names that call me": "Nombres por los que me llaman",
+"Add one spelling at a time. A gold star marks the line here and in VR. It can miss calls or mark the wrong person.": "Añade cada forma de escribir el nombre por separado. Una estrella dorada marca la línea aquí y en RV. Puede que falte la estrella o que se refiera a otra persona.",
+"Your name or nickname": "Tu nombre o apodo",
+"Add name": "Añadir nombre",
+"This list is full. Delete an entry to add another.": "La lista está llena. Borra una entrada para añadir otra.",
+"Select a whole word from the original caption.": "Selecciona una palabra completa del subtítulo original.",
+"Check unclear speech again": "Volver a comprobar el habla poco clara",
+"One more try on this PC when there is time. Words marked (?) may be wrong. If speech is often unclear, choose one app and the language people speak.": "Si hay tiempo, se vuelve a intentar en este PC. Las palabras con (?) pueden ser incorrectas. Si a menudo no se entiende bien, elige una sola aplicación y el idioma que se habla.",
+"Fix names and mark your name in captions and VR.": "Corrige nombres y resalta el tuyo en los subtítulos y en RV."
 }

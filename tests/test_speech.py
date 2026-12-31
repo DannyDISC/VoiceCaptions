@@ -465,6 +465,136 @@ class PipelineTest(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.finals))
         self.assertIn("water", self.finals[0].text)
 
+    def test_unclear_pause_gets_one_final_retry_and_no_live_guess(self):
+        engine = FakeEngine()
+        engine.answer = lambda audio, language: result("[inaudible]" if engine.requests[-1][3] else "Meet me here.")
+        pipeline = self.make(engine, language="en")
+        pipeline.retry_unclear = True
+        self.feed(pipeline, 2)
+        self.feed(pipeline, 0.32, 0.0)
+        self.assertTrue(wait_for(lambda: pipeline._segmenter.speech.answer is not None))
+        self.assertTrue(all(r[3] for r in engine.requests))
+        self.feed(pipeline, 0.6, 0.0)
+        self.assertTrue(wait_for(lambda: self.finals))
+        self.assertEqual([r[1:] for r in engine.requests if not r[3]], [("en", False, False)])
+        self.assertEqual(len(self.captions), 1)
+        self.assertTrue(self.finals[0].recovered)
+        self.assertEqual(self.finals[0].text, "Meet me here." + UNSURE)
+
+    def test_retry_is_optional_and_never_fills_in_noise(self):
+        for first, enabled, expected in (("[Music]", True, []), ("[inaudible]", False, [UNCLEAR]),
+                                         ("I am here.", True, ["I am here."])):
+            with self.subTest(first=first):
+                self.captions.clear()
+                engine = FakeEngine(lambda audio, language: result(first))
+                pipeline = self.make(engine, live=False)
+                pipeline.retry_unclear = enabled
+                self.feed(pipeline, 2)
+                self.feed(pipeline, 0.7, 0.0)
+                self.assertTrue(wait_for(lambda: engine.requests and not pipeline._finished and not pipeline._working))
+                self.assertEqual([c.text for c in self.captions], expected)
+                self.assertEqual(len(engine.requests), 1)
+                pipeline.stop()
+
+    def test_rejects_a_weak_answer_filler_or_invented_subtitles(self):
+        for second in (None, result(""), result("Thank you."), result("Thanks for watching!"),
+                       result("I like that.", logprob=-0.9), result("Come on!", no_speech=0.8), result("Yes.")):
+            with self.subTest(second=second):
+                self.captions.clear()
+                engine = FakeEngine()
+                engine.answer = lambda audio, language: result("") if engine.requests[-1][3] else second
+                pipeline = self.make(engine, live=False)
+                pipeline.retry_unclear = True
+                self.feed(pipeline, 4)
+                self.feed(pipeline, 0.7, 0.0)
+                self.assertTrue(wait_for(lambda: self.finals))
+                self.assertEqual([c.text for c in self.captions], [UNCLEAR])
+                self.assertFalse(self.finals[0].recovered)
+                self.assertEqual(len(engine.requests), 2)
+                pipeline.stop()
+
+    def test_retries_with_auto_when_first_language_is_unknown(self):
+        engine = FakeEngine()
+        engine.answer = lambda audio, language: (result("", probabilities={}) if engine.requests[-1][3]
+                                                  else result("Here we go!", code="de"))
+        pipeline = self.make(engine, live=False)
+        pipeline.retry_unclear = True
+        self.feed(pipeline, 2)
+        self.feed(pipeline, 0.7, 0.0)
+        self.assertTrue(wait_for(lambda: self.finals))
+        self.assertEqual(engine.requests[-1][1:], ("auto", True, False))
+        self.assertEqual(self.finals[0].language, "German")
+        self.assertFalse(pipeline._recent)
+
+    def test_old_or_queued_lines_do_not_get_an_extra_request(self):
+        engine = FakeEngine(lambda audio, language: result(""))
+        engine.ready = False
+        pipeline = self.make(engine, live=False)
+        pipeline.retry_unclear = True
+        for _ in range(2):
+            self.feed(pipeline, 2)
+            self.feed(pipeline, 0.7, 0.0)
+        with pipeline._changed:
+            pipeline._finished[-1].last_time -= 3
+            engine.ready = True
+            pipeline._changed.notify()
+        self.assertTrue(wait_for(lambda: len(self.finals) == 2))
+        self.assertEqual(len(engine.requests), 2)
+        self.assertEqual([c.text for c in self.finals], [UNCLEAR, UNCLEAR])
+
+    def test_a_longer_bad_answer_does_not_replace_real_words(self):
+        engine = FakeEngine()
+        engine.answer = lambda audio, language: result(
+            "Wait for me!" if engine.requests[-1][3] else "[speech in a foreign language]")
+        pipeline = self.make(engine, live=False)
+        pipeline.retry_unclear = True
+        self.feed(pipeline, 5)
+        self.feed(pipeline, 0.7, 0.0)
+        self.assertTrue(wait_for(lambda: self.finals))
+        self.assertEqual(self.finals[0].text, "Wait for me!")
+
+    def test_noise_needs_two_matching_edges_and_the_original_is_untouched(self):
+        one = speech.Speech([], [], time.monotonic())
+        one.first, one.last = 10, 71
+        rng = np.random.default_rng(8)
+        sound = rng.normal(0, 0.05, 80 * BLOCK).astype(np.float32)
+        job = speech._Job(one, "final", sound, one.last, 2.0, 0.94, time.monotonic())
+        saved = sound.copy()
+        background = speech._background(job)
+        cleaned = speech._reduce_noise(sound, background)
+        self.assertEqual(cleaned.shape, sound.shape)
+        self.assertTrue(np.all(np.isfinite(cleaned)))
+        self.assertLess(np.std(cleaned), np.std(sound) * 0.6)
+        np.testing.assert_array_equal(sound, saved)
+        sound[:7 * BLOCK] *= 0.01
+        self.assertIsNone(speech._background(job))
+        sound[72 * BLOCK:] *= 0.01
+        self.assertIsNone(speech._background(job))
+
+    def test_noisy_caption_requires_a_stronger_reading_in_the_same_language(self):
+        for second, expected, recovered in (
+            (result("I am deaf.", -0.15), "I am deaf. (?)", True),
+            (result("I am lost.", -0.67), "I am left. (?)", False),
+            (result("I am lost.", -0.17, code="de"), "I am left. (?)", False),
+            (None, "I am left. (?)", False),
+        ):
+            with self.subTest(second=second):
+                self.captions.clear()
+                engine = FakeEngine()
+                engine.answer = lambda audio, language: result("I am left.", -0.65) if engine.requests[-1][3] else second
+                pipeline = self.make(engine, live=False)
+                pipeline.retry_unclear = True
+                # The fake detector treats only the second sample of each block as the voice.
+                noise = np.random.default_rng(1).normal(0, 0.1, (90, BLOCK)).astype(np.float32)
+                noise[:, 1] = 0
+                noise[10:70, 1] = 0.4
+                for block in noise:
+                    pipeline.feed(block)
+                self.assertTrue(wait_for(lambda: self.finals))
+                self.assertEqual(len(engine.requests), 2)
+                self.assertEqual((self.finals[0].text, self.finals[0].recovered), (expected, recovered))
+                pipeline.stop()
+
     def two_people(self, engine, **options):
         """Someone talks for 2 s, and 0.3 s later someone else for 2 s."""
         pipeline = self.make(engine, live=False, **options)

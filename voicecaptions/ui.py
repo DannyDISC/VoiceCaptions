@@ -34,8 +34,10 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__, words as program_words
+from .my_words import MAX_LETTERS, MAX_WORDS, MyWords, entry
 from .events import (
     AiVoiceState, Caption, FoundVoice, FoundVoices, LogNews, Reply, SoundEvent, Source, Spoken, Voice, VoiceState,
+    MISSED, UNCLEAR, UNSURE,
 )
 from .languages import (
     AI_VOICES, ARABIC_LETTERS, CAPTION_LANGUAGES, FINISHED_ONLY, GRAPHICS_ENGINES, LIVE_CHAT, WINDOWS_LANGUAGES, choose,
@@ -53,7 +55,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("voicecaptions.ui")
 
 TITLE = "Voice Captions"
-SPEECH_NOTES = ("(some words were missed)", "(speech not clear)")   # MISSED and UNCLEAR in speech.py
+SPEECH_NOTES = (MISSED, UNCLEAR)
 CHAT_LIMIT = 144      # characters in one VRChat chatbox message
 REPLY_LIMIT = 1000    # longest reply we send, in several messages
 MAX_LINES = 300       # captions kept in memory
@@ -351,6 +353,7 @@ class _Line:
     tag: str = ""                  # language, or "You"
     emoji: str = ""
     alert: bool = False
+    original: str = ""             # what the speech AI wrote before corrections or translation
     live: bool = False
     tail: int = 0                  # letters at the end of live words that are the newest
     count: int = 1                 # how many times a sound was heard
@@ -376,6 +379,8 @@ class _Line:
 
 class CaptionView(Worded, QAbstractScrollArea):
     answer_in = Signal(str)  # code of a language
+    fix_word = Signal(str)
+    listening = Signal()
 
     """The list of captions, drawn by hand so that live text can change without flicker or jumps."""
 
@@ -427,10 +432,13 @@ class CaptionView(Worded, QAbstractScrollArea):
         self.answer = _button("Reply", "language", primary=True)
         self.answer.setParent(self)
         self.answer.clicked.connect(self._answer)
+        self.fix = _button("Fix a word", "edit")
+        self.fix.setParent(self)
+        self.fix.clicked.connect(self._fix)
         self.undo = _button("Undo clear", "undo")
         self.undo.setParent(self)
         self.undo.clicked.connect(self._undo_clear)
-        for button in (self.newest, self.copy, self.answer, self.undo):
+        for button in (self.newest, self.copy, self.answer, self.fix, self.undo):
             button.setMinimumHeight(self.DOCK - 16)
             button.hide()
 
@@ -474,6 +482,9 @@ class CaptionView(Worded, QAbstractScrollArea):
         if caption.final and not finished:
             self._closed.append((caption.id, caption.started))
         text, tag = _clean(caption.text), _clean(caption.language)
+        original = _clean(caption.original) or text.removesuffix(UNSURE)
+        for note in SPEECH_NOTES:
+            original = original.replace(note, "").strip()
         notes = [(_clean(words), role) for words, role in ((caption.second, "second"), (caption.second_note, "wait"))
                  if words]
         tail = 0 if caption.final else min(caption.tail, len(text))
@@ -481,6 +492,7 @@ class CaptionView(Worded, QAbstractScrollArea):
         if finished and not line:  # cleared, or very old: it does not come back, but "Undo clear" has the newest words
             if line := find(self._cleared):
                 line.text, line.notes, line.live = text, notes, False
+                line.original, line.alert = original, caption.called
             return False
         if not text:
             if line and caption.final:
@@ -490,10 +502,11 @@ class CaptionView(Worded, QAbstractScrollArea):
         elif line:
             line.text, line.tag, line.live, line.updated = text, tag, not caption.final, time.monotonic()
             line.notes, line.tail = notes, tail
+            line.original, line.alert = original, caption.called
             self._place([line])
         else:
             self._add(_Line("speech", caption.id, text, tag, live=not caption.final, tail=tail, started=caption.started,
-                            notes=notes))
+                            notes=notes, original=original, alert=caption.called))
         if (not caption.final or caption.second_note == COMING) and not self._stale_timer.isActive():
             self._stale_timer.start()
         return caption.final and not finished
@@ -662,6 +675,8 @@ class CaptionView(Worded, QAbstractScrollArea):
         words = line.text
         for note in SPEECH_NOTES if line.kind == "speech" and not line.live else ():
             words = words.replace(note, tr(note))
+        if line.kind == "speech" and line.alert:
+            words = "★  " + words
         line.layout, height = self._lay_out(words, font, width)
         line.small = []
         for text, role in line.notes:
@@ -757,18 +772,26 @@ class CaptionView(Worded, QAbstractScrollArea):
         unseen = sum(line.unseen for line in self._lines)
         line = self._selected
         language = line.tag if line and self._answer_code() else ""
+        fix = "Listening" if line and line.text == UNCLEAR else "Fix a word"
+        if self.fix.accessibleName() != tr(fix):
+            self.fix.setAccessibleName(fix)
+            _set_button_icon(self.fix, "settings" if fix == "Listening" else "edit")
         shown = {self.newest: not self.following, self.copy: line is not None, self.answer: bool(language),
+                 self.fix: bool(line and line.kind == "speech" and (line.original or line.text == UNCLEAR)),
                  self.undo: bool(self._cleared) and line is None}
         buttons = [button for button, on in shown.items() if on]
         reply = f"Reply in {language}" if language else ""
         self.answer.setAccessibleName(reply)
         newest, copy = "Newest" + (f"  ·  {unseen} new" if unseen else ""), "Copied" if self._copied else "Copy this line"
         # Shorter words, one button after the other, until all of them fit.
-        for least, *texts in ((180, newest, copy, reply),
-                              (0, newest, copy.split()[0], reply),
-                              (0, "Newest", copy.split()[0], reply),
-                              (0, "Newest", copy.split()[0], "Reply")):
-            for button, text in zip((self.newest, self.copy, self.answer), texts):
+        for least, *texts in ((180, newest, copy, reply, fix),
+                              (0, newest, copy, reply, fix),
+                              (0, "Newest", copy.split()[0], reply, fix),
+                              (0, "Newest", copy.split()[0], "Reply", fix),
+                              (0, "Newest", copy.split()[0], "Reply", ""),
+                              (0, "", "", "Reply", ""),
+                              (0, "", "", "", "")):
+            for button, text in zip((self.newest, self.copy, self.answer, self.fix), texts):
                 button.setText(text)
             for button in shown:
                 button.resize(max(button.sizeHint().width(), least), self.DOCK - 16)
@@ -854,6 +877,14 @@ class CaptionView(Worded, QAbstractScrollArea):
         line = self._selected
         return self.can_answer(line.tag) if line and line.kind == "speech" else ""
 
+    def _fix(self) -> None:
+        if line := self._selected:
+            self._select(None)
+            if line.original:
+                self.fix_word.emit(line.original)
+            else:
+                self.listening.emit()
+
     def _answer(self) -> None:
         code = self._answer_code()
         self._select(None)
@@ -876,6 +907,9 @@ class CaptionView(Worded, QAbstractScrollArea):
 
     def _paint_line(self, painter: QPainter, line: _Line, y: float) -> None:
         gutter, left, width = self._column()
+        called = line.kind == "speech" and line.alert
+        if called:
+            painter.fillRect(QRectF(0, y - 4, self.viewport().width(), line.height + 8), QColor(WARN_BACK))
         if line is self._selected:
             painter.setPen(QPen(QColor(ACCENT), 2))
             painter.setBrush(QColor(RAISED))
@@ -883,12 +917,12 @@ class CaptionView(Worded, QAbstractScrollArea):
         if line.kind == "sound":
             self._paint_sound(painter, line, left, y, width)
             return
-        if line.live:
+        if line.live or called:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(ACCENT))
+            painter.setBrush(QColor(WARN if called else ACCENT))
             painter.drawRoundedRect(QRectF(4, y + 3, 4, line.height - 6), 2, 2)
         you = WARN if line.alert else YOU
-        color = LIVE if line.live else you if line.kind == "you" else TEXT
+        color = WARN if called else LIVE if line.live else you if line.kind == "you" else TEXT
         tag, above = self._tag_text(line), self._tag_height(line, gutter)
         if tag:
             font = self._tag_font()
@@ -904,7 +938,7 @@ class CaptionView(Worded, QAbstractScrollArea):
         painter.setPen(QColor(color))
         if line.layout:
             newest = QTextLayout.FormatRange()
-            newest.start, newest.length = len(line.text) - line.tail, line.tail
+            newest.start, newest.length = len(line.layout.text()) - line.tail, line.tail
             newest.format.setForeground(QColor(NEWEST))
             line.layout.draw(painter, QPointF(left, y + above), [newest] if line.live and line.tail else [])
         for (layout, place), (_, role) in zip(line.small, line.notes):
@@ -2055,6 +2089,173 @@ class PhrasesPage(Page):
         self._show(phrases)
 
 
+class MyWordsPage(Page):
+    """Two local lists. Only an explicit press saves a spelling, never the example sentence."""
+
+    changed = Signal(str, object)
+
+    def __init__(self, settings: Settings) -> None:
+        super().__init__("My words")
+        self.settings = settings
+        box = self.card("Fix a word", "Use the English caption before translation. Only whole words change. "
+                        "Shared captions include your corrections.")
+        self.hint = _label("Select the wrong word below or type it in the first box.", "note", True)
+        self.hint.setContentsMargins(16, 4, 16, 2)
+        self.sample = QPlainTextEdit()
+        self.sample.setReadOnly(True)
+        self.sample.setAccessibleName("Original caption")
+        self.sample.setFixedHeight(100)
+        box.addWidget(self.hint)
+        box.addWidget(self.sample)
+        self.wrong = self._field(box, "The AI writes")
+        self.right = self._field(box, "Correct spelling")
+        self.preview = _label("", "text", True)
+        self.preview.setContentsMargins(16, 6, 16, 6)
+        self.preview.setMinimumWidth(1)
+        box.addWidget(self.preview)
+        self.save = _button("Save correction", "check", True)
+        self.save.clicked.connect(self._save)
+        box.addWidget(self.save)
+        self.fixes = QVBoxLayout()
+        box.addLayout(self.fixes)
+
+        box = self.card("Names that call me", "Add one spelling at a time. A gold star marks the line here and in VR. "
+                        "It can miss calls or mark the wrong person.")
+        self.name = self._field(box, "Your name or nickname")
+        self.add = _button("Add name", "plus", True)
+        self.add.clicked.connect(self._add_name)
+        box.addWidget(self.add)
+        self.names = QVBoxLayout()
+        box.addLayout(self.names)
+        self.limit = _label("This list is full. Delete an entry to add another.", "note", True)
+        self.column.addWidget(self.limit)
+        self.finish()
+        self.sample.viewport().removeEventFilter(self._drag)
+        self.sample.selectionChanged.connect(self._selected)
+        self.wrong.textChanged.connect(self._preview)
+        self.right.textChanged.connect(self._preview)
+        self.name.textChanged.connect(self._preview)
+        self.wrong.returnPressed.connect(self.right.setFocus)
+        self.right.returnPressed.connect(self.save.click)
+        self.name.returnPressed.connect(self.add.click)
+        self.back.connect(self._clear)
+        self._clear()
+
+    @staticmethod
+    def _field(box: QVBoxLayout, title: str) -> QLineEdit:
+        label, edit = _label(title, "note", True), QLineEdit()
+        label.setContentsMargins(16, 8, 16, 0)
+        edit.setMaxLength(MAX_LETTERS)
+        edit.setAccessibleName(title)
+        label.setBuddy(edit)
+        box.addWidget(label)
+        box.addWidget(edit)
+        return edit
+
+    def open(self, sample: str = "") -> None:
+        self._clear()
+        self.sample.setPlainText(sample)
+        self.sample.setVisible(bool(sample))
+        self.hint.setVisible(bool(sample))
+        self._rows()
+        self.area.verticalScrollBar().setValue(0)
+
+    def _clear(self) -> None:
+        self.sample.clear()
+        self.sample.hide()
+        self.hint.hide()
+        self.wrong.clear()
+        self.right.clear()
+        self.name.clear()
+        self._preview()
+
+    def _selected(self) -> None:
+        if word := entry(self.sample.textCursor().selectedText()):
+            self.wrong.setText(word)
+
+    def _preview(self) -> None:
+        wrong, right, name = (entry(field.text()) for field in (self.wrong, self.right, self.name))
+        pairs, names = self.settings.corrections, self.settings.call_names
+        exists = wrong.casefold() in map(str.casefold, pairs)
+        self.limit.setVisible(len(pairs) >= MAX_WORDS or len(names) >= MAX_WORDS)
+        self.add.setEnabled(bool(name and name.casefold() not in map(str.casefold, names) and len(names) < MAX_WORDS))
+        valid = bool(wrong and right and (exists or len(pairs) < MAX_WORDS))
+        sample = self.sample.toPlainText()
+        if valid and sample and not MyWords({}, [wrong]).called(sample):
+            self.preview.setText("Select a whole word from the original caption.")
+            valid = False
+        elif valid:
+            example = f"{wrong}  →  {right}"
+            if sample:
+                example += "\n" + MyWords(self._draft(), []).correct(sample)
+            self.preview.setText(Raw(example))
+        else:
+            self.preview.setText("")
+        self.preview.setVisible(bool(self.preview.text()))
+        self.save.setEnabled(valid)
+
+    def _draft(self) -> dict[str, str]:
+        wrong, right = entry(self.wrong.text()), entry(self.right.text())
+        pairs = {key: value for key, value in self.settings.corrections.items() if key.casefold() != wrong.casefold()}
+        return {**pairs, wrong: right}
+
+    def _save(self) -> None:
+        self.changed.emit("corrections", self._draft())
+        self.wrong.clear()
+        self.right.clear()
+        self._rows()
+
+    def _add_name(self) -> None:
+        self.changed.emit("call_names", [*self.settings.call_names, entry(self.name.text())])
+        self.name.clear()
+        self._rows()
+
+    def _delete(self, key: str, correction: bool) -> None:
+        if correction:
+            self.changed.emit("corrections", {k: v for k, v in self.settings.corrections.items() if k != key})
+        else:
+            self.changed.emit("call_names", [name for name in self.settings.call_names if name != key])
+        self._rows()
+
+    def _edit(self, key: str) -> None:
+        self.sample.clear()
+        self.sample.hide()
+        self.hint.hide()
+        self.wrong.setText(key)
+        self.right.setText(self.settings.corrections[key])
+        self.right.setFocus()
+        self.right.selectAll()
+        self.area.ensureWidgetVisible(self.right)
+
+    def _rows(self) -> None:
+        for box, keys in ((self.fixes, self.settings.corrections), (self.names, self.settings.call_names)):
+            while box.count():
+                old = box.takeAt(0).widget()
+                old.hide()
+                old.deleteLater()
+            for key in reversed(keys):
+                row = QWidget()
+                layout = QHBoxLayout(row)
+                layout.setContentsMargins(4, 4, 4, 4)
+                fix = box is self.fixes
+                text = f"{key}  →  {keys[key]}" if fix else f"★  {key}"
+                label = _label(Raw(text), "text", True)
+                label.setMinimumWidth(1)
+                layout.addWidget(label, 1)
+                if fix:
+                    edit = _button("", "edit")
+                    edit.setAccessibleName(Raw(f"{tr('Change')} {key}"))
+                    edit.clicked.connect(lambda _=False, key=key: self._edit(key))
+                    layout.addWidget(edit)
+                delete = _button("", "clear")
+                delete.setAccessibleName(Raw(f"{tr('Delete')} {key}"))
+                delete.clicked.connect(lambda _=False, key=key, fix=fix: self._delete(key, fix))
+                layout.addWidget(delete)
+                box.addWidget(row)
+                self._drag.watch(row)
+        self._preview()
+
+
 class NotesPage(Page):
     """What is new in a version, as it is written on GitHub, with the buttons to take it."""
 
@@ -2607,6 +2808,9 @@ class SettingsPage(Page):
         self.language.clicked.connect(self.open_languages)
         box.addWidget(self.source)
         box.addWidget(self.language)
+        self._switch(box, "retry_unclear", "Check unclear speech again",
+                     "One more try on this PC when there is time. Words marked (?) may be wrong. "
+                     "If speech is often unclear, choose one app and the language people speak.")
 
         box = self.card("Captions")
         self.caption_language = Row("link", "Caption language")
@@ -2618,6 +2822,8 @@ class SettingsPage(Page):
         box.addWidget(self.second)
         self._switch(box, "live", "Show words while people talk")
         self._switch(box, "live_translate", "Translate words while people talk")
+        self.my_words = Row("link", "My words", "Fix names and mark your name in captions and VR.")
+        box.addWidget(self.my_words)
 
         box = self.card("Translator", "Captions and replies in other languages need one download of 1.38 GB. It uses "
                                       "about 1.7 GB of graphics memory. It works on this PC, without the internet.")
@@ -2901,7 +3107,7 @@ class SettingsPage(Page):
             "your game has more memory." if s.captions else
             "Off: the AI for captions and sounds is not loaded. Turn this on to read what other people say.")
         for row in (self.source, self.language, self.caption_language, self.switches["caption_second"],
-                    self.switches["sounds"]):
+                    self.switches["sounds"], self.switches["retry_unclear"]):
             row.setEnabled(s.captions)
         speaks = s.speak and s.vrchat
         self.switches["speak"].setEnabled(s.vrchat)
@@ -3195,13 +3401,14 @@ class CaptionWindow(QWidget):
             name: LanguagePage(CAPTION_LANGUAGES, title, first="en", note="", not_well=ARABIC_LETTERS)
             for (_, name), title in zip(REPLY_CHOICES, ("Translate to", "Second language", "Third language"))}
         self.phrases_page = PhrasesPage()
+        self.my_words_page = MyWordsPage(settings)
         self.notes_page = NotesPage()
         self.log_page = LogPage()
         self.pages = QStackedWidget(self)
         for page in (main, self.settings_page, self.source_page, self.language_page, self.program_language_page, self.replies_page, self.notes_page,
                      *self.caption_language_pages.values(), *self.reply_language_pages.values(),
                      self.mic_page, self.own_language_page, self.typed_language_page, self.voice_page,
-                     self.find_voices_page, self.phrases_page, self.log_page):
+                     self.find_voices_page, self.phrases_page, self.my_words_page, self.log_page):
             self.pages.addWidget(page)
         self._main = main
         outer = QVBoxLayout(self)
@@ -3220,6 +3427,10 @@ class CaptionWindow(QWidget):
         self.reply.phrases.clicked.connect(self._open_phrases)
         self.view.can_answer = self._can_answer
         self.view.answer_in.connect(self._answer_in)
+        self.view.fix_word.connect(self._open_my_words)
+        self.view.listening.connect(self._open_listening)
+        self.settings_page.my_words.clicked.connect(lambda: self._open_my_words())
+        self.my_words_page.changed.connect(self._change)
         self.phrases_page.send.connect(self._send_phrase)
         self.phrases_page.changed.connect(lambda phrases: self._change("phrases", phrases))
         self.phrases_page.back.connect(self._close_phrases)
@@ -3257,7 +3468,7 @@ class CaptionWindow(QWidget):
         for name, page in self.reply_language_pages.items():
             page.picked.connect(lambda code, name=name: self._picked_reply_language(name, code))
             page.back.connect(lambda: self.pages.setCurrentWidget(self.replies_page))
-        for page in (self.replies_page, self.notes_page):
+        for page in (self.replies_page, self.notes_page, self.my_words_page):
             page.back.connect(lambda page=page: self.pages.setCurrentWidget(self._openers.get(page, self._main)))
         for panel in (self.update_bar, self.notes_page.panel, self.settings_page.update_panel):
             panel.pressed.connect(self._update_pressed)
@@ -3813,6 +4024,14 @@ class CaptionWindow(QWidget):
             self.reply.edit.setFocus()
 
     # ---- settings
+
+    def _open_my_words(self, sample: str = "") -> None:
+        self.my_words_page.open(sample)
+        self._open_over(self.my_words_page)
+
+    def _open_listening(self) -> None:
+        self.open_settings()
+        self.settings_page.area.ensureWidgetVisible(self.settings_page.switches["retry_unclear"])
 
     def open_settings(self) -> None:
         if self.settings.voice:

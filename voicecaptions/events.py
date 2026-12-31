@@ -7,6 +7,10 @@ from dataclasses import dataclass
 SAMPLE_RATE = 16000
 BLOCK = 512  # samples in one audio block: 32 ms
 
+UNSURE = " (?)"                      # words that may well be wrong
+UNCLEAR = "(speech not clear)"       # someone spoke, but there is no usable text
+MISSED = "(some words were missed)"  # speech that could not be translated at all
+
 
 @dataclass(frozen=True)
 class Source:
@@ -37,6 +41,9 @@ class Caption:
     second: str = ""       # the same words in the second caption language. It can come later, with the same id
     second_note: str = ""  # what stands in its place: "…" while it comes, or that it did not work
     tail: int = 0          # how many letters at the end of `text` are so new that they can still change
+    original: str = ""     # English before corrections and translation, for "Fix a word" in the window
+    called: bool = False   # highlight this sentence locally, never part of the shared words
+    recovered: bool = False  # an extra try on unclear speech. Only for the person reading the captions
 
 
 @dataclass(frozen=True)

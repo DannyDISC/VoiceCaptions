@@ -13,6 +13,7 @@ your PC.
 ## What it can do
 
 - **Live captions (speech to text)** for voices in many languages, with the name of the language beside them.
+- **My words** fixes names you choose and puts a gold star on a caption when someone says your name.
 - **Translation while people talk**, into one or two languages, for example English, Korean, Japanese, French or Spanish.
 - **VRChat chatbox (OSC):** type or speak a reply, also in up to three other languages at once. If you turn it on, the captions of
   other people go there too.
@@ -23,7 +24,7 @@ your PC.
   VRChat, and captions when you turn that on.
 - **The program in 9 languages:** English, Deutsch, Español, Français, Português (Brasil), Русский, 日本語, 한국어 and 简体中文.
 
-> **This is a dev version (1.14.0-dev), not a finished program.** Until now it ran on only two PCs: one with
+> **This is a dev version (1.15.0-dev) for testers.** Until now it ran on only two PCs: one with
 > AMD Radeon RX 7900 XT, AMD Ryzen 7 7800X3D and Windows 11, and the PC of a tester with **NVIDIA GeForce RTX 4090** and a modern
 > **Intel** processor. Others should work, but **nobody has tested them yet**.
 > If you try it, please [tell us how it went](#help-to-test).
@@ -96,6 +97,36 @@ Translation is experimental. It uses the English caption even when a person alre
 A name, a number or slang can come out wrong. A language being listed does not mean it has been tested.
 In a short text test, the translator alone used about 1.7 GB of extra graphics memory on a Radeon RX 7900 XT.
 It runs only while captions or replies need it. To stop it, use only English for captions and turn off **Translate my replies**.
+
+## When speech is unclear
+
+**(speech not clear)** means the app detected a voice but could not get reliable words. Music, two people talking
+at once or a wrong language guess can all make this happen. Tap that line and choose **Listening** to open Settings.
+
+- In **What to listen to**, choose the app where people are talking, such as **VRChat**. This keeps other apps out.
+- If everyone speaks the same language, choose it in **Spoken language**. Use **Auto** for a mix of languages.
+- **Check unclear speech again** is on at first. When there is time, the app makes one extra attempt on this PC
+  for unclear speech or a doubtful line with loud background noise. It reduces steady noise when it can measure it
+  or trims the sound around the voice. This can take a little longer.
+  If the second reading is good enough, you see the words with **(?)**. They can still be wrong.
+  The app keeps these guesses out of the VRChat chatbox. This setting has no effect on your microphone.
+
+## My words
+
+1. Tap a caption and choose **Fix a word** (the pencil), or open **Settings > My words**.
+2. Select the wrong name in the original English caption or type it under **The AI writes**. Enter the
+   **Correct spelling**, check the example, then press **Save correction**. Use the pencil to edit a saved
+   spelling or the bin to delete it.
+3. Under **Names that call me**, add your name and any other spellings you see in captions, one at a time.
+   A gold **★** marks the line in the window and on the VR panel. It can miss a call or mark somebody else.
+
+Corrections apply to new live and finished captions before translation. They match whole words, ignoring capital
+letters. For example, changing “rows” to “Rose” leaves “grows” alone. It also changes “rows” in “two rows of chairs”,
+so use a longer phrase if needed. The translator keeps saved names in captions and replies. The app leaves the words
+you type as you wrote them.
+
+Both lists stay in `settings.json` on this PC. They are left out of logs and **Copy PC info**.
+If you share captions, people can read the corrected spelling. The star stays private.
 
 ## Use it in VRChat
 
@@ -351,14 +382,16 @@ Your settings and the big AI files stay.
 | Smaller words under them | The same sentence in your second language. A dim **…** means that it still comes. |
 | **Korean: not translated** | The second language did not work for this sentence. |
 | **(?)** | The AI is not sure. This may be wrong. |
-| **(speech not clear)** | Someone talked, but the AI could not understand it. |
+| **★** | The line includes a name from [My words](#my-words). |
+| **(speech not clear)** | The app detected speech but could not get reliable words. [Check the listening settings](#when-speech-is-unclear). |
 | **(some words were missed)** | Some speech could not be translated. |
 
 Swear words are not hidden.
 
 ## Good to know
 
-- Voice Captions does not save sound, captions or what you type. Only your ready sentences are saved, on your PC.
+- Voice Captions does not save sound, caption history or replies. It saves your ready sentences and the entries
+  you choose in **My words** on your PC.
 - It uses the internet only for downloads and for the voice search that you start, to look for a new version, and for the
   [problem logs](#problem-logs) if you turn them on. VRChat sends your chatbox to the people near you.
 - Captions can be wrong, sometimes also without a (?). Do not use them for medical or emergency talk.

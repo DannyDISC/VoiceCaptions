@@ -624,5 +624,22 @@
 "{n} cm": "{n} cm",
 "Your old version is back.": "Deine alte Version ist wieder da.",
 "The translator needs these downloads.": "Der Übersetzer braucht diese Downloads.",
-"{any} for NVIDIA": "{any} für NVIDIA"
+"{any} for NVIDIA": "{any} für NVIDIA",
+"My words": "Meine Wörter",
+"Fix a word": "Wort korrigieren",
+"Use the English caption before translation. Only whole words change. Shared captions include your corrections.": "Nutze den englischen Text vor der Übersetzung. Nur ganze Wörter werden geändert. Geteilte Untertitel enthalten deine Korrekturen.",
+"Select the wrong word below or type it in the first box.": "Markiere unten das falsche Wort oder tippe es ins erste Feld.",
+"Original caption": "Ursprünglicher Untertitel",
+"The AI writes": "Die KI schreibt",
+"Correct spelling": "Richtige Schreibweise",
+"Save correction": "Korrektur speichern",
+"Names that call me": "So werde ich gerufen",
+"Add one spelling at a time. A gold star marks the line here and in VR. It can miss calls or mark the wrong person.": "Füge jede Schreibweise einzeln hinzu. Ein goldener Stern markiert die Zeile hier und in VR. Manchmal fehlt der Stern oder jemand anderes ist gemeint.",
+"Your name or nickname": "Dein Name oder Spitzname",
+"Add name": "Namen hinzufügen",
+"This list is full. Delete an entry to add another.": "Die Liste ist voll. Lösche einen Eintrag, um einen neuen hinzuzufügen.",
+"Select a whole word from the original caption.": "Markiere ein ganzes Wort im ursprünglichen Untertitel.",
+"Check unclear speech again": "Unklare Sprache erneut prüfen",
+"One more try on this PC when there is time. Words marked (?) may be wrong. If speech is often unclear, choose one app and the language people speak.": "Wenn Zeit ist, versucht es die KI auf diesem PC erneut. Wörter mit (?) können falsch sein. Ist die Sprache oft unklar, wähle eine einzelne App und die gesprochene Sprache.",
+"Fix names and mark your name in captions and VR.": "Korrigiere Namen und markiere deinen Namen in Untertiteln und in VR."
 }

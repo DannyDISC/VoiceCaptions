@@ -31,6 +31,7 @@ from .events import AiVoiceState, Caption, FoundVoice, FoundVoices, Reply, Sound
 from .languages import CAPTION_LANGUAGES, LIVE_CHAT, WINDOWS_LANGUAGES, code_of, ready_phrase
 from .live import LiveTranslation, SureWords
 from .mic import Microphone
+from .my_words import MyWords
 from .problem_log import ProblemLog
 from .settings import Settings
 from .sounds import CATEGORIES, SoundDetector
@@ -274,6 +275,7 @@ class Controller:
         self.root = root
         self.bridge = bridge
         self.settings = copy.deepcopy(settings)
+        self._my_words = MyWords(settings.corrections, settings.call_names)
         self.paused = False
         self._resting = False   # paused for so long that the AI for captions was unloaded
         self._mic_on = False
@@ -380,6 +382,11 @@ class Controller:
         """Use new settings, restarting only the parts that changed."""
         before = self._needs()
         old, new = self.settings, copy.deepcopy(settings)
+        new_words = (old.corrections, old.call_names) != (new.corrections, new.call_names)
+        if new_words:
+            self._my_words = MyWords(new.corrections, new.call_names)
+            if self._translator:
+                self._translator.my_words = self._my_words
         new_languages = old.caption_languages() != new.caption_languages()
         new_sharing = new_languages or (
             old.vrchat, old.vrchat_captions, old.vrchat_host, old.vrchat_port, old.xs_captions, old.source,
@@ -418,7 +425,7 @@ class Controller:
             reply.stop_waiting()
             # Not from here: this news would overtake older news that is on its way from another thread.
             self._jobs.submit(self.bridge.reply.emit, reply.news)
-        if new_languages or old.source != new.source or old.captions != new.captions:
+        if new_words or new_languages or old.source != new.source or old.captions != new.captions:
             self._live_words.forget()
         if old.live_translate and not new.live_translate:
             self._live_words.fresh()  # no notice about something that is off
@@ -471,7 +478,8 @@ class Controller:
             self._run(self._start_speech)
         elif now[:3] != before[:3]:
             self._run(self._fit_speech)
-        if (new.language, new.live, new.mic_language) != (old.language, old.live, old.mic_language):
+        if (new.language, new.live, new.mic_language, new.retry_unclear) != (
+                old.language, old.live, old.mic_language, old.retry_unclear):
             self._run(self._update_speech)
         if new.mic != old.mic:
             self._run(self._change_mic)
@@ -791,6 +799,7 @@ class Controller:
                 engine, self.root / "models" / "silero_vad.onnx",
                 self._on_caption, self.bridge.talking.emit, s.language, s.live,
             )
+            self._pipeline.retry_unclear = s.retry_unclear
             if engine.ready:
                 self._trouble.news("speech", True)
         self._fit_mic()
@@ -832,6 +841,7 @@ class Controller:
         if self._pipeline is not None:
             self._pipeline.language = s.language
             self._pipeline.live = s.live
+            self._pipeline.retry_unclear = s.retry_unclear
         if self._microphone is not None:
             self._microphone.set(s.mic_language, s.live)
 
@@ -866,6 +876,7 @@ class Controller:
             return
         try:
             self._translator = Translator(self.root, status, settings.safe_graphics or self._safe, settings.graphics)
+            self._translator.my_words = self._my_words
             self._translator.took = partial(self._took, "translation")
             self._translator.start(download)
         except Exception:
@@ -942,6 +953,13 @@ class Controller:
     def _on_caption(self, caption: Caption) -> None:
         text = caption.text.replace(MISSED, "").replace(UNCLEAR, "").strip().removesuffix(UNSURE)
         first, *others = self.settings.caption_languages()
+        if text:
+            words, original = self._my_words, text
+            text = words.correct(original)
+            called = words.called(original) or (text != original and words.called(text))
+            if text != original or called or first != "en":
+                caption = replace(caption, text=caption.text.replace(original, text, 1),
+                                  original=original, called=called)
         if not caption.final:
             sure = self._sure_words.heard(caption.id, text) if text and "en" in (first, *others) else ""
             later = False
@@ -972,7 +990,7 @@ class Controller:
             if "en" in line.codes:
                 line.answers["en"] = text
             for output, on in (("vrchat", s.vrchat and s.vrchat_captions), ("xsoverlay", s.xs_captions and self._xs_free())):
-                if on and s.captions and not self._closing:
+                if on and s.captions and not self._closing and not (output == "vrchat" and caption.recovered):
                     self._spoken[output].append(line)
             if len(line.codes) > 1:
                 self._asked.append(line)
@@ -1043,6 +1061,8 @@ class Controller:
             if not finished and not line.early:
                 return
             second, note = self._second(line)
+            if second and line.caption.recovered:
+                second += UNSURE
             shown = replace(line.caption, text=line.with_notes(line.main()), final=finished, second=second,
                             second_note=note, delay=line.caption.delay + (line.first_at - line.started))
             if shown != line.shown:
@@ -1110,8 +1130,11 @@ class Controller:
         chatbox, xsoverlay = self._chatbox, self._xsoverlay
         if output == "xsoverlay":
             if xsoverlay is not None:
-                xsoverlay.caption(tr(line.caption.language or "Someone"), line.bare(line.main()),
-                                  *filter(None, [line.second()]))
+                title = ("★ " if line.caption.called else "") + tr(line.caption.language or "Someone")
+                second = line.second()
+                if second and line.caption.recovered:
+                    second += UNSURE
+                xsoverlay.caption(title, line.bare(line.main()), *filter(None, [second]))
             return False
         words = line.public()
         if not words or chatbox is None:
@@ -1247,7 +1270,8 @@ class Controller:
             if reply.news is not None:
                 break  # it left already
             answer = partial(self._on_answer, reply, code)
-            if ready := text if wordless(text) else ready_phrase(text, code):
+            ready = text if wordless(text) else ready_phrase(text, code)
+            if ready and (ready == text or not any(self._my_words.protected.matches(text))):
                 answer(ready)
                 continue
             if waits:

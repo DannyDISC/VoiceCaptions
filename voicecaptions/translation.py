@@ -22,6 +22,7 @@ from typing import NamedTuple
 
 from . import engines, pc, translation_files as files
 from .languages import CAPTION_LANGUAGES
+from .my_words import MyWords
 from .speech import _TiedProcesses
 
 log = logging.getLogger("voicecaptions.translation")
@@ -230,23 +231,35 @@ def same_language(typed: str, answer: str, second: bool = False) -> bool:
 _LOOP = re.compile(r"(.{1,24}?)\1{5,}")
 
 
-def _protect(text: str, kind: str = "caption") -> tuple[str, list[str]]:
+def _protect(text: str, kind: str = "caption", words: MyWords | None = None) -> tuple[str, list[str]]:
     """Protect codes and names from extra digits or spelling changes. Only typed words have slang:
     in the captions "B4" is a room."""
-    text = _CODE.sub(lambda m: "".join(str(_DIGITS.index(x)) for x in m[0].lower().split()), text)
     tags = []
+
+    def keep(name: str) -> str:
+        tags.append(name)
+        return f"[X{len(tags)}]"
 
     def mark(m: re.Match) -> str:
         word = _SLANG.get(m[0].lower())
-        place = len(m[0]) == 2 and (m[0][0].isupper() or _PLACE.search(text[:m.start()]))
+        place = len(m[0]) == 2 and (m[0][0].isupper() or _PLACE.search(m.string[:m.start()]))
         if word and kind == "reply" and not place:
             return word
         if _COUNT.fullmatch(m[0]):
             return m[0]
-        tags.append(m[0])
-        return f"[X{len(tags)}]"
+        return keep(m[0])
 
-    return _TAG.sub(mark, text), tags
+    def ordinary(part: str) -> str:
+        part = _CODE.sub(lambda m: "".join(str(_DIGITS.index(x)) for x in m[0].lower().split()), part)
+        return _TAG.sub(mark, part)
+
+    # Never pass the placeholders for a person's names through the gamer tag or slang rules.
+    parts, start = [], 0
+    if words:
+        for match in words.protected.matches(text):
+            parts.extend((ordinary(text[start:match.start()]), keep(match[0])))
+            start = match.end()
+    return "".join([*parts, ordinary(text[start:])]), tags
 
 
 def _restore(source: str, prepared: str, tags: list[str], code: str, answer: dict,
@@ -316,6 +329,7 @@ class Translator:
     def __init__(self, root: Path, status: Callable[[str, str], None], safe: bool = False,
                  engine: str = engines.VULKAN) -> None:
         self.root = root
+        self.my_words: MyWords | None = None
         self._engine = engine
         self._failed = ""  # the engine that did not work, so Vulkan does it
         self._worked = False  # since the last start of the server
@@ -615,7 +629,9 @@ class Translator:
         self.live_seconds += 0.3 * (min(seconds, _LIVE_SECONDS) - self.live_seconds)
 
     def _translate(self, text: str, language: str, kind: str = "caption", timeout: float = 0) -> str | None:
-        prepared, tags = _protect(text, kind)
+        prepared, tags = _protect(text, kind, self.my_words)
+        if tags and not re.search(r"\w", _MARKER.sub("", prepared)):
+            return text
         if language in _CHINESE_PROMPT:
             prompt = f"将以下文本翻译为{_CHINESE_PROMPT[language]}，注意只需要输出翻译后的结果，不要额外解释：\n\n{prepared}"
         else:

@@ -624,5 +624,22 @@
 "{n} cm": "{n} cm",
 "Your old version is back.": "Votre ancienne version est de retour.",
 "The translator needs these downloads.": "Le traducteur a besoin de ces téléchargements.",
-"{any} for NVIDIA": "{any} pour NVIDIA"
+"{any} for NVIDIA": "{any} pour NVIDIA",
+"My words": "Mes mots",
+"Fix a word": "Corriger un mot",
+"Use the English caption before translation. Only whole words change. Shared captions include your corrections.": "Utilisez le sous-titre anglais avant traduction. Seuls les mots entiers changent. Les sous-titres partagés incluent vos corrections.",
+"Select the wrong word below or type it in the first box.": "Sélectionnez le mot incorrect ci-dessous ou saisissez-le dans le premier champ.",
+"Original caption": "Sous-titre d’origine",
+"The AI writes": "L’IA écrit",
+"Correct spelling": "Orthographe correcte",
+"Save correction": "Enregistrer la correction",
+"Names that call me": "Les noms par lesquels on m’appelle",
+"Add one spelling at a time. A gold star marks the line here and in VR. It can miss calls or mark the wrong person.": "Ajoutez une orthographe à la fois. Une étoile dorée marque la ligne ici et en VR. Parfois, elle manque ou désigne quelqu’un d’autre.",
+"Your name or nickname": "Votre nom ou surnom",
+"Add name": "Ajouter un nom",
+"This list is full. Delete an entry to add another.": "La liste est pleine. Supprimez une entrée pour en ajouter une autre.",
+"Select a whole word from the original caption.": "Sélectionnez un mot entier dans le sous-titre d’origine.",
+"Check unclear speech again": "Réécouter les paroles peu claires",
+"One more try on this PC when there is time. Words marked (?) may be wrong. If speech is often unclear, choose one app and the language people speak.": "Si le temps le permet, l’IA réessaie sur ce PC. Les mots suivis de (?) peuvent être faux. Si les paroles sont souvent peu claires, choisissez une seule application et la langue parlée.",
+"Fix names and mark your name in captions and VR.": "Corrigez les noms et repérez le vôtre dans les sous-titres et en VR."
 }

@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from .events import Caption, SoundEvent
+from .events import MISSED, UNCLEAR, Caption, SoundEvent
 from .settings import Settings
 from .words import tr
 
@@ -73,9 +73,17 @@ class VrPanel:
                 self._lines.pop(caption.id, None)
             else:
                 kind = "done" if caption.final else "live"
-                lines = [[caption.text, kind]]
+                text = caption.text
+                if caption.final:
+                    for note in (MISSED, UNCLEAR):
+                        if note in text:
+                            text = text.replace(note, tr(note))
+                if caption.called:
+                    text, kind = "★  " + text, "called" if caption.final else "called live"
+                lines = [[text, kind]]
                 if caption.second:
-                    lines.append([caption.second, "second" if caption.final else "second live"])
+                    second = "second" if caption.final else "second live"
+                    lines.append([caption.second, "called second" if caption.called else second])
                 if caption.id not in self._lines and any(isinstance(key, int) and key > caption.id for key in self._lines):
                     return                  # a second language that comes for a line that went long ago
                 self._add(caption.id, lines)

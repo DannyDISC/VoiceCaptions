@@ -305,7 +305,8 @@ class Panel:
                 self._picture = None
 
 
-COLOURS = {"live": "#A9B8CC", "second": "#8FC2FF", "second live": "#6F93BF", "sound": "#FFD479", "trouble": "#FFB454"}
+COLOURS = {"live": "#A9B8CC", "second": "#8FC2FF", "second live": "#6F93BF", "sound": "#FFD479", "trouble": "#FFB454",
+           "called": "#FFDA60", "called live": "#E2BB51", "called second": "#FFE8A1"}
 
 
 class Painter:
@@ -335,7 +336,7 @@ class Painter:
         wrap, bottom = Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignLeft, height - 20.0
         for text, kind in reversed(lines):
             font = QFont("Segoe UI")
-            font.setPixelSize(42 if kind in ("second", "second live", "sound") else 54)
+            font.setPixelSize(42 if kind in ("second", "second live", "called second", "sound") else 54)
             font.setWeight(QFont.Weight.DemiBold)
             painter.setFont(font)
             # The pen first: without one, Qt says that the text has no height.
@@ -343,6 +344,9 @@ class Painter:
             need = painter.boundingRect(QRectF(36, 0, width - 72, 4000), int(wrap), text).height()
             if bottom - need < 14 and bottom < height - 20:
                 break                                   # no half lines. The newest text always shows its end
+            # On very long lines the first words and their star may be above the visible part.
+            if kind.startswith("called"):
+                painter.fillRect(QRectF(21, bottom - need, 7, need), QColor("#FFDA60"))
             painter.drawText(QRectF(36, bottom - need, width - 72, need + 2), int(wrap), text)
             bottom -= need + 8
             if bottom < 30:

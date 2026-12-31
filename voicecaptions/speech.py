@@ -32,7 +32,7 @@ import numpy as np
 import onnxruntime
 
 from . import pc
-from .events import BLOCK, SAMPLE_RATE, Caption
+from .events import BLOCK, MISSED, SAMPLE_RATE, UNCLEAR, UNSURE, Caption
 
 log = logging.getLogger("voicecaptions.speech")
 
@@ -717,6 +717,7 @@ class Speech:
         self.asked_at = 0         # number of blocks at the newest live request
         self.language = ""        # the language that was clearly heard in this sentence
         self.tries = 0
+        self.recovered = False    # only a second reading made the words usable
 
     @property
     def length(self) -> int:
@@ -872,10 +873,6 @@ _ASIDE = re.compile(r"\(\s*[^\s()]+(\s+[^\s()]+){0,2}\s*\)")   # "(high pitched 
 _SPEECH_TAG = re.compile(r"inaudible|indistinct|unintelligible|unclear|speak|foreign|language|"
                          r"convers|voices|talking|chatter|cross-?talk|overlapping|mumbl|murmur|mimic", re.IGNORECASE)
 
-UNSURE = " (?)"                      # added to a text that may well be wrong
-UNCLEAR = "(speech not clear)"       # someone surely spoke, but there is no usable text
-MISSED = "(some words were missed)"  # speech that could not be translated at all
-
 # Measured with 15 clips in 12 kinds of noise: from this much doubt on, hardly any translation was right.
 _MARK = 1.0
 
@@ -985,6 +982,47 @@ class _Job:
     gap: int = 0       # samples before the middle of the longest pause inside, 0 if there is none
 
 
+def _background(job: _Job) -> np.ndarray | None:
+    """Only estimate steady noise when there is a similar sound on BOTH sides of a voice."""
+    first, end = job.speech.first * BLOCK, (job.last + 1) * BLOCK
+    before = job.audio[:max(0, first - 3 * BLOCK)]
+    after = job.audio[end + 2 * BLOCK:]
+    if min(len(before), len(after)) < 3 * BLOCK:
+        return None
+    low, high = sorted(float(np.mean(x * x)) for x in (before, after))
+    if low < 1e-10 or high > 4 * low:
+        return None
+    voice = job.audio[first:end]
+    if low < 0.30 * float(np.mean(voice * voice)):
+        return None
+    return np.concatenate((before, after))
+
+
+def _reduce_noise(audio: np.ndarray, background: np.ndarray) -> np.ndarray:
+    """Attenuate frequencies that are strong even between words. Only for a second reading.
+
+    32 ms windows, 75% overlap. Keep a little of every frequency so soft consonants can survive.
+    """
+    window = np.hanning(BLOCK).astype(np.float32)
+    hop = BLOCK // 4
+
+    def spectrum(sound: np.ndarray) -> np.ndarray:
+        frames = np.lib.stride_tricks.sliding_window_view(sound, BLOCK)[::hop]
+        return np.fft.rfft(frames * window)
+
+    # A median resists a click in one of the quiet parts. For stationary Gaussian noise the
+    # median power in a frequency bin is about log(2) times its mean power.
+    noise = np.median(np.abs(spectrum(background)) ** 2, axis=0) / np.log(2.0)
+    frames = spectrum(np.pad(audio, BLOCK))
+    power = np.abs(frames) ** 2
+    smooth = (power + np.roll(power, 1, axis=0) + np.roll(power, -1, axis=0)) / 3
+    gain = np.clip(1 - 1.5 * noise / (smooth + 1e-10), 0.1, 1)
+    result = np.zeros(len(audio) + 2 * BLOCK, dtype=np.float32)
+    for i, frame in enumerate(np.fft.irfft(frames * gain)):
+        result[i * hop:i * hop + BLOCK] += frame * window
+    return result[BLOCK:-BLOCK] / 1.5  # sum of the four overlapping squared windows
+
+
 def count_words(text: str) -> int:
     """Also for languages that are written without spaces, where about two letters are a word."""
     return max(len(text.split()), len(re.findall(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff]", text)) // 2)
@@ -1026,6 +1064,7 @@ class SpeechPipeline:
         self._count_words = count_words   # of an answer. English ones have spaces, and Japanese left over is no answer
         self.language = language
         self.live = live
+        self.retry_unclear = False  # enabled by the controller only for captions, never for the microphone
         self._engine = engine
         self._on_caption = on_caption
         self._on_talking = on_talking
@@ -1217,8 +1256,18 @@ class SpeechPipeline:
                 self._finish(job, MISSED, "")
             return   # it stays the first one, and is tried again when the engine is ready
         text, doubt = readable(answer, job.seconds, job.certainty)
+        if self.retry_unclear and text and job.seconds >= 1.5 and job.certainty >= 0.85:
+            background = _background(job)
+            if text == UNCLEAR or background is not None and (doubt > 0 or answer.avg_logprob < -0.1):
+                if better := self._retry_unclear(job, answer, background):
+                    if better[0].removesuffix(UNSURE) != text.removesuffix(UNSURE):
+                        text, answer = better
+                        speech.recovered = True
+                elif text != UNCLEAR and doubt >= 0.5 and not text.endswith(UNSURE):
+                    # An ordinary-looking answer can be badly wrong when noise nearly covers the voice.
+                    text += UNSURE
         self._finish(job, text, self._language_name(answer) if text not in ("", UNCLEAR) else "")
-        if text and doubt < 1.0 and job.seconds >= 1 and answer.language_probability >= 0.8:
+        if text and not text.endswith(UNSURE) and doubt < 1.0 and job.seconds >= 1 and answer.language_probability >= 0.8:
             self._recent.append((time.monotonic(), answer.language_code))
 
     def _finish(self, job: _Job, text: str, language: str) -> None:
@@ -1251,20 +1300,56 @@ class SpeechPipeline:
     @staticmethod
     def _caption(speech: Speech, text: str, language: str, final: bool, seconds: float, heard: float) -> Caption:
         return Caption(id=speech.id, text=text, language=language, final=final, started=speech.started,
-                       seconds=seconds, delay=max(time.monotonic() - heard, 0.0))
+                       seconds=seconds, delay=max(time.monotonic() - heard, 0.0), recovered=speech.recovered)
 
     # ---- asking the engine, and the language
+
+    def _retry_unclear(self, job: _Job, first: Result, background: np.ndarray | None) -> tuple[str, Result] | None:
+        """One private second reading of confirmed speech. Never hold up a queue to rescue an old line."""
+        with self._changed:
+            if (self._stopped or not self._engine.ready or len(self._finished) > 1 or self._cost > 1.0
+                    or time.monotonic() - job.heard > 2.0):
+                return None
+        # Reduce steady noise if we can measure it, otherwise give the voice quiet edges.
+        # Read straight through without timestamps. No invented context, no list of likely names.
+        if background is not None:
+            audio = _reduce_noise(job.audio, background)
+        else:
+            start = max(0, job.speech.first - 3) * BLOCK
+            audio = np.pad(job.audio[start:(job.last + 4) * BLOCK], SAMPLE_RATE // 4)
+        language = self.language
+        if language not in LANGUAGES:
+            language = first.language_code if background is None and first.language_probability >= 0.8 else "auto"
+        again = self._engine.translate(audio, language, detect=language == "auto", timestamps=False)
+        if (not again or not self.retry_unclear or again.no_speech_prob > 0.35 or again.avg_logprob < -0.55
+                or language == "auto" and again.language_probability < 0.6):
+            return None
+        text, doubt = readable(again, job.seconds, job.certainty)
+        if readable(first, job.seconds, job.certainty)[0] != UNCLEAR:
+            # Never replace readable words with a weaker answer or an unrelated guess in another language.
+            if again.avg_logprob < first.avg_logprob + 0.04 or again.language_code != first.language_code:
+                return None
+        # Even a confident answer can be a common subtitle from training or a repeated filler.
+        if not text or doubt >= _MARK or len(text.split()) < 2 or _repeats_itself(text):
+            return None
+        lines = [line.strip(" .?!…-") for line in re.split(r"(?<=[.!?…])\s+", text)]
+        if (all(_FILLER.fullmatch(line) for line in lines)
+                or any(pattern.fullmatch(line) for line in lines for pattern in (_CREDITS, _OUTRO, _GOODBYE, _WEB))):
+            return None
+        return text + UNSURE, again
 
     def _ask(self, job: _Job) -> Result | None:
         begin = time.monotonic()
         thorough = job.kind != "live"
         answer = self._ask_language(job, thorough)
-        if answer and thorough and job.seconds >= 3.5 and self._count_words(answer.text) < job.seconds:
+        if (answer and thorough and job.seconds >= 3.5 and self._count_words(answer.text) < job.seconds
+                and not (self.retry_unclear and readable(answer, job.seconds, job.certainty)[0] == UNCLEAR)):
             # Under one word per second: Whisper sometimes stops after the first words of a noisy sentence.
             more = self._engine.translate(job.audio, answer.language_code or "auto", detect=False, timestamps=False)
             if more and self._count_words(more.text) > self._count_words(answer.text) and not _repeats_itself(more.text):
-                answer = replace(more, language_probability=answer.language_probability,
-                                 probabilities=answer.probabilities)
+                more = replace(more, language_probability=answer.language_probability, probabilities=answer.probabilities)
+                if readable(more, job.seconds, job.certainty)[0] not in ("", UNCLEAR):
+                    answer = more
         if answer and job.gap and self.language not in LANGUAGES and self._count_words(answer.text) < 2.5 * job.seconds:
             answer = self._two_people(job) or answer
         if answer:

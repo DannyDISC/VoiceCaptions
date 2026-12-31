@@ -20,14 +20,12 @@ the words must be simple, and the program must say it when something is broken.
 | 1.12.0-dev | Private problem logs (off at first), Python 3.14. There was no public 1.11.0 |
 | 1.13.0-dev | Live words in the VRChat chatbox (off at first) |
 | 1.14.0-dev | The program itself in nine languages |
-
-## Next: 1.15.0-dev, "My words"
-
-- A list for names of friends, avatars and worlds that the AI writes wrong.
-- A bright mark, also in VR, when somebody says your name. It can miss calls, and the program must say so.
+| 1.15.0-dev | My words, a gold star for your name in captions and VR, and a second check for unclear speech |
 
 ## Help we need now
 
+- **My words:** try a correction and check whether the gold star appears when someone calls you in VR.
+- **Unclear speech:** compare the same noisy clip with **Check unclear speech again** on and off. Tell us if the words improve or arrive late.
 - **NVIDIA:** the CUDA engine is not tested on a real card yet.
 - **ROCm:** the full download with the button, and the speed while VRChat runs.
 - **Microphone:** tested only with recorded voices, not yet by a person who speaks.

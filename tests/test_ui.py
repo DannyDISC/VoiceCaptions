@@ -1628,7 +1628,7 @@ class SettingsPages(WindowCase):
             self.assertIs(w.pages.currentWidget(), w.settings_page, name)
         self.assertEqual(set(w.settings_page.switches), {"voice", "voice_slow", "vr_panel", "caption_second", "live", "safe_graphics", "on_top", "show_language", "vrchat", "vrchat_captions",
             "vrchat_live", "vrchat_second", "vrchat_sounds", "sounds", "xs_sounds", "xs_captions", "xs_trouble", "live_translate", "check_updates",
-            "captions", "speak", "speak_send"})
+            "captions", "speak", "speak_send", "retry_unclear"})
 
     def test_second_caption_language(self):
         w = self.make()
@@ -1959,7 +1959,7 @@ class Window(WindowCase):
         source = (ROOT / "voicecaptions" / "ui.py").read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r"^from (PySide6\.\w+|\.\w+) import", source, re.M)),
                          {"PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", ".events", ".languages",
-                          ".settings", ".worded", ".words"})
+                          ".settings", ".my_words", ".worded", ".words"})
         self.assertIn("if TYPE_CHECKING:\n    from .updater import", source.replace("\r\n", "\n"))
 
 

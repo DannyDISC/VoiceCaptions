@@ -7,6 +7,7 @@ import os
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
+from . import my_words
 from .languages import CAPTION_LANGUAGES, LIVE_CHAT, PHRASES
 
 
@@ -45,6 +46,9 @@ class Settings:
     model: str = "best"            # "best" (large-v3) or "fast" (medium)
     live: bool = True              # show words while the person is still talking
     live_translate: bool = False   # translate these words too. Off at first: it is more work for the graphics card
+    retry_unclear: bool = True     # one more local check for an otherwise unreadable finished caption
+    corrections: dict[str, str] = field(default_factory=dict)
+    call_names: list[str] = field(default_factory=list)
     safe_graphics: bool = False    # for graphics drivers that give wrong text or crash
     graphics: str = "vulkan"       # or "rocm" or "cuda", for the translator and the AI voices, see engines.py
 
@@ -191,6 +195,7 @@ class Settings:
         for name, (low, high) in VR_LIMITS.items():
             setattr(settings, name, min(max(getattr(settings, name), low), high))
         settings.phrases = tidy_phrases(settings.phrases)
+        settings.corrections, settings.call_names = my_words.tidy(settings.corrections, settings.call_names)
         if len(settings.geometry) not in (0, 4):
             settings.geometry = []
         if not 1 <= settings.vrchat_port <= 65535:

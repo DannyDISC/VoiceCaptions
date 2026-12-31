@@ -624,5 +624,22 @@
 "{n} cm": "{n} см",
 "Your old version is back.": "Ваша старая версия возвращена.",
 "The translator needs these downloads.": "Переводчику нужны эти загрузки.",
-"{any} for NVIDIA": "{any} для NVIDIA"
+"{any} for NVIDIA": "{any} для NVIDIA",
+"My words": "Мои слова",
+"Fix a word": "Исправить слово",
+"Use the English caption before translation. Only whole words change. Shared captions include your corrections.": "Используйте английские субтитры до перевода. Заменяются только целые слова. Другие люди видят исправления в общих субтитрах.",
+"Select the wrong word below or type it in the first box.": "Выделите неверное слово ниже или введите его в первое поле.",
+"Original caption": "Исходные субтитры",
+"The AI writes": "Как пишет ИИ",
+"Correct spelling": "Правильное написание",
+"Save correction": "Сохранить исправление",
+"Names that call me": "Как меня зовут",
+"Add one spelling at a time. A gold star marks the line here and in VR. It can miss calls or mark the wrong person.": "Добавляйте варианты написания по одному. Здесь и в VR строка отмечается золотой звездой. Программа может пропустить обращение или отметить чужое имя.",
+"Your name or nickname": "Ваше имя или прозвище",
+"Add name": "Добавить имя",
+"This list is full. Delete an entry to add another.": "Список заполнен. Удалите запись, чтобы добавить новую.",
+"Select a whole word from the original caption.": "Выделите целое слово в исходных субтитрах.",
+"Check unclear speech again": "Перепроверять неразборчивую речь",
+"One more try on this PC when there is time. Words marked (?) may be wrong. If speech is often unclear, choose one app and the language people speak.": "Если есть время, программа попробует ещё раз на этом ПК. Слова с (?) могут быть неверными. Если речь часто неразборчива, выберите одно приложение и язык разговора.",
+"Fix names and mark your name in captions and VR.": "Исправляйте имена и выделяйте своё имя в субтитрах и в VR."
 }

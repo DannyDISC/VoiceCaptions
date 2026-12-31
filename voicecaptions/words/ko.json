@@ -624,5 +624,22 @@
 "{n} cm": "{n} cm",
 "Your old version is back.": "이전 버전으로 돌아왔어요.",
 "The translator needs these downloads.": "번역기에 이 다운로드가 필요해요.",
-"{any} for NVIDIA": "{any} (NVIDIA용)"
+"{any} for NVIDIA": "{any} (NVIDIA용)",
+"My words": "내 단어",
+"Fix a word": "단어 수정",
+"Use the English caption before translation. Only whole words change. Shared captions include your corrections.": "번역 전 영어 자막을 사용하세요. 단어 전체가 일치할 때만 바뀝니다. 공유하는 자막에도 수정 사항이 적용됩니다.",
+"Select the wrong word below or type it in the first box.": "아래에서 틀린 단어를 선택하거나 첫 번째 칸에 입력하세요.",
+"Original caption": "원래 자막",
+"The AI writes": "AI가 쓴 단어",
+"Correct spelling": "올바른 표기",
+"Save correction": "수정 저장",
+"Names that call me": "나를 부르는 이름",
+"Add one spelling at a time. A gold star marks the line here and in VR. It can miss calls or mark the wrong person.": "표기를 하나씩 추가하세요. 여기와 VR에서 해당 줄에 금색 별이 표시됩니다. 부르는 말을 놓치거나 다른 사람의 이름에 표시될 수 있어요.",
+"Your name or nickname": "이름 또는 별명",
+"Add name": "이름 추가",
+"This list is full. Delete an entry to add another.": "목록이 가득 찼습니다. 새로 추가하려면 항목을 하나 삭제하세요.",
+"Select a whole word from the original caption.": "원래 자막에서 단어 전체를 선택하세요.",
+"Check unclear speech again": "불분명한 말 다시 확인",
+"One more try on this PC when there is time. Words marked (?) may be wrong. If speech is often unclear, choose one app and the language people speak.": "시간이 되면 이 PC에서 한 번 더 시도합니다. (?)가 붙은 말은 틀릴 수 있어요. 자주 불분명하게 나온다면 앱 하나와 사람들이 말하는 언어를 선택하세요.",
+"Fix names and mark your name in captions and VR.": "이름을 수정하고 자막과 VR에서 내 이름을 강조합니다."
 }

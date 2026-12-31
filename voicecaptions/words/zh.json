@@ -624,5 +624,22 @@
 "{n} cm": "{n} cm",
 "Your old version is back.": "已恢复你的旧版本。",
 "The translator needs these downloads.": "翻译器需要以下下载文件。",
-"{any} for NVIDIA": "{any}，适用于 NVIDIA"
+"{any} for NVIDIA": "{any}，适用于 NVIDIA",
+"My words": "我的词汇",
+"Fix a word": "纠正词语",
+"Use the English caption before translation. Only whole words change. Shared captions include your corrections.": "请使用翻译前的英文字幕。只替换完整的词。分享的字幕也会包含你的修改。",
+"Select the wrong word below or type it in the first box.": "选中下方有误的词，或在第一个框中输入。",
+"Original caption": "原始字幕",
+"The AI writes": "AI 写成了",
+"Correct spelling": "正确写法",
+"Save correction": "保存修改",
+"Names that call me": "别人对我的称呼",
+"Add one spelling at a time. A gold star marks the line here and in VR. It can miss calls or mark the wrong person.": "一次添加一种写法。这里和 VR 中的对应字幕行会标上金色星号。有人叫你时可能会漏掉，也可能误标别人的名字。",
+"Your name or nickname": "你的名字或昵称",
+"Add name": "添加名字",
+"This list is full. Delete an entry to add another.": "列表已满。请先删除一项再添加。",
+"Select a whole word from the original caption.": "请在原始字幕中选择完整的词。",
+"Check unclear speech again": "再次识别听不清的话",
+"One more try on this PC when there is time. Words marked (?) may be wrong. If speech is often unclear, choose one app and the language people speak.": "时间允许时会在这台电脑上再试一次。标有 (?) 的话可能有误。如果经常听不清，请只选择一个应用，并指定对方说的语言。",
+"Fix names and mark your name in captions and VR.": "纠正名字，并在字幕和 VR 中突出显示你的名字。"
 }

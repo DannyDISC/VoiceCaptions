@@ -624,5 +624,22 @@
 "{n} cm": "{n} cm",
 "Your old version is back.": "Sua versão antiga está de volta.",
 "The translator needs these downloads.": "O tradutor precisa destes downloads.",
-"{any} for NVIDIA": "{any} para NVIDIA"
+"{any} for NVIDIA": "{any} para NVIDIA",
+"My words": "Minhas palavras",
+"Fix a word": "Corrigir uma palavra",
+"Use the English caption before translation. Only whole words change. Shared captions include your corrections.": "Use a legenda em inglês antes da tradução. Só palavras inteiras mudam. As legendas compartilhadas incluem suas correções.",
+"Select the wrong word below or type it in the first box.": "Selecione a palavra errada abaixo ou digite-a no primeiro campo.",
+"Original caption": "Legenda original",
+"The AI writes": "A IA escreve",
+"Correct spelling": "Grafia correta",
+"Save correction": "Salvar correção",
+"Names that call me": "Nomes pelos quais me chamam",
+"Add one spelling at a time. A gold star marks the line here and in VR. It can miss calls or mark the wrong person.": "Adicione uma grafia por vez. Uma estrela dourada marca a linha aqui e em RV. Às vezes a estrela não aparece ou indica outra pessoa.",
+"Your name or nickname": "Seu nome ou apelido",
+"Add name": "Adicionar nome",
+"This list is full. Delete an entry to add another.": "A lista está cheia. Exclua uma entrada para adicionar outra.",
+"Select a whole word from the original caption.": "Selecione uma palavra inteira da legenda original.",
+"Check unclear speech again": "Verificar de novo a fala pouco clara",
+"One more try on this PC when there is time. Words marked (?) may be wrong. If speech is often unclear, choose one app and the language people speak.": "Se houver tempo, o programa tenta de novo neste PC. As palavras com (?) podem estar erradas. Se a fala costuma ficar pouco clara, escolha um só aplicativo e o idioma falado.",
+"Fix names and mark your name in captions and VR.": "Corrija nomes e destaque o seu nas legendas e em RV."
 }
