@@ -412,6 +412,8 @@ The code of the server is in [log-server](log-server/worker.js).
 
 ## Help to test
 
+Do you want to build something? See [the plan](https://github.com/DannyDISC/VoiceCaptions/blob/main/PLAN.md) and [how to help](https://github.com/DannyDISC/VoiceCaptions/blob/main/CONTRIBUTING.md).
+
 Every report helps, also "it works". We most need **NVIDIA RTX 30 and 50**, **Intel Arc**, other **AMD** cards, and **laptops**.
 Do you speak another language? Then please tell us which translations are wrong.
 
