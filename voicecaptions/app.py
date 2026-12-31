@@ -283,6 +283,7 @@ class Controller:
         self._mic_until = 0.0
         self._mic_waits = False
         self._fast = False      # the speech AI had to change to the Fast one
+        self._experimental_told = False
         self._typing: set[str] = set()   # "keys", "voice"
         self._jobs = ThreadPoolExecutor(max_workers=1, thread_name_prefix="controller")
         self._closing = False
@@ -911,6 +912,9 @@ class Controller:
                 self._restart_translator()
         if state != "waiting" and engine is not None:
             self.bridge.status.emit("engine", state, engine.summary)
+            if state == "ok" and engine.experimental is True and not self._experimental_told:
+                self._experimental_told = True
+                self.bridge.status.emit("notice", "warning", SpeechEngine.EXPERIMENTAL)
 
     def _on_audio_status(self, state: str, message: str) -> None:
         self.bridge.status.emit("audio", state, message)

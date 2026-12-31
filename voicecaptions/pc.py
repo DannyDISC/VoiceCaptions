@@ -107,8 +107,8 @@ def processor() -> str:
     return " ".join(str(_values(_PROCESSOR, ("ProcessorNameString",))[0] or "unknown").split())
 
 
-def processor_fits() -> bool:
-    """The speech AI uses AVX2, which Intel has since 2013 and AMD since 2015. Without it, it crashes."""
+def has_avx2() -> bool:
+    """Whether Windows allows the standard speech engine's AVX2 instructions on this PC."""
     return bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(_AVX2))
 
 
@@ -126,7 +126,7 @@ def suggested_model() -> str:
 
 def describe() -> str:
     lines = [f"Voice Captions {__version__}", f"Windows build {sys.getwindowsversion().build}",
-             f"Processor: {processor()}" + ("" if processor_fits() else " (no AVX2)")]
+             f"Processor: {processor()}" + ("" if has_avx2() else " (no AVX2)")]
     for card in cards():
         memory = f", {card.memory / GB:.0f} GB" if card.memory >= GB else ""
         lines.append(f"Graphics card: {card.name}{memory}, driver {card.driver}")

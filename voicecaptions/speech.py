@@ -196,8 +196,10 @@ class SpeechEngine:
 
     _CARD = re.compile(rb"ggml_vulkan: (\d+) = (.+) \(.*\) \| uma: (\d)")
     _NEW_DRIVER = "Install the newest driver for your graphics card, then restart the PC."
-    _TOO_OLD = ("This PC's processor cannot run the speech AI. It needs AMD Ryzen, or Intel Core from 2013 or newer. "
-                "Many Pentium and Celeron processors cannot do it.")
+    EXPERIMENTAL = "Experimental mode for older processors. Captions may be slow."
+    _TOO_OLD = "The speech AI cannot run on this processor. You can still type replies."
+    _COMPAT_MISSING = ("Experimental mode could not start. Extract VoiceCaptions.zip again in a folder "
+                       "where you can save files.")
     _DAMAGED = ('Speech AI files are missing or damaged. Open "Download Files.bat" to get them again. '
                 "Then close Voice Captions and open it again.")
     _NO_CARD = "No graphics card for the speech AI was found. " + _NEW_DRIVER
@@ -208,7 +210,9 @@ class SpeechEngine:
 
     def __init__(self, root: Path, model: str, on_status: Callable[[str, str], None], safe: bool = False,
                  on_note: Callable[[str], None] = lambda _message: None) -> None:
-        self._exe = Path(root) / "engine" / "bin" / "Release" / "whisper-server.exe"
+        self._engine_dir = Path(root) / "engine"
+        self._exe = self._engine_dir / "bin" / "Release" / "whisper-server.exe"
+        self.experimental = not pc.has_avx2()
         self._model = Path(root) / "models" / self.MODELS.get(model, self.MODELS["best"])
         self._safe = safe
         self._card: tuple[int, str] | None = None   # number and name of the graphics card
@@ -251,6 +255,8 @@ class SpeechEngine:
         name = "Fast" if self.fast else "Best (big file)" if self._model.name == self._FULL else "Best"
         card = self._card[1] if self._card else "unknown graphics card"
         text = f"Speech AI in use: {name}, on {card}, safe graphics mode {'on' if self._safe else 'off'}"
+        if self.experimental:
+            text += "\n" + self.EXPERIMENTAL
         return f"{text}\nNot used: {self._hidden_card} (see README.md, Problems)" if self._hidden_card else text
 
     def start(self) -> None:
@@ -354,12 +360,18 @@ class SpeechEngine:
     # ---- the supervisor thread
 
     def _run(self) -> None:
+        if self.experimental:
+            import setup
+            try:
+                self._exe = setup.compatible_engine(self._engine_dir) / "whisper-server.exe"
+            except (OSError, ValueError) as error:
+                log.error("experimental speech files unavailable (%s)", type(error).__name__)
+                self._tell("error", self._COMPAT_MISSING)
+                return
         failures = 0
         while not self._stop.is_set():
             ran = 0.0
             try:
-                if not pc.processor_fits():
-                    raise _CannotRun(self._TOO_OLD)
                 ran = self._serve(failures)
             except _CannotRun as reason:
                 log.error("the speech AI cannot run on this PC: %s", reason)
@@ -555,7 +567,7 @@ class SpeechEngine:
             if self._stop.is_set():
                 process.kill()
         begin = time.monotonic()
-        made = setup.make_small_model(self._model.parent, self._exe.parents[2], started)
+        made = setup.make_small_model(self._model.parent, self._engine_dir, started)
         with self._state:
             self._process = None
         if made:

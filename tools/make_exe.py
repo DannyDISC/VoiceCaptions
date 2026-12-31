@@ -130,6 +130,8 @@ def _release_candidate(file: Path) -> bool:
         return len(relative.parts) == 2 and (name in {"python.exe", "python314.zip", "python314._pth", "license.txt"}
                                              or file.suffix.lower() in {".pyd", ".dll"})
     if relative.parts[0] == "voicecaptions":
+        if relative == setup.COMPAT_CPU:
+            return True
         return file.suffix == ".py" or relative.parts[1] in ("voices", "words") and file.suffix in {".mp3", ".json"}
     if relative.parts[0] == "licenses":
         return file.suffix.lower() in {"", ".txt", ".md"}
@@ -138,6 +140,8 @@ def _release_candidate(file: Path) -> bool:
 
 def release_files() -> list[Path]:
     """Every file of the release. It stops when one is missing, so no release is without its licences."""
+    if not setup.is_good(ROOT / setup.COMPAT_CPU, None, setup.COMPAT_SHA256):
+        raise SystemExit("The experimental CPU library is missing or damaged. See tools/build_compat.py.")
     libs, engine = ROOT / "libs", ROOT / "engine" / "bin" / "Release"
     files = [engine / name for name in (*setup.ENGINE_FILES, *setup.RUNTIME_FILES)]
     for folder, patterns in QT.items():

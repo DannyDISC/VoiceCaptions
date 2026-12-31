@@ -3533,9 +3533,11 @@ class CaptionWindow(QWidget):
         if part == "times":
             self.settings_page.set_times(message)
             return
+        if part == "notice" and state == "warning" and self._status.get("notice", ("", ""))[0] == "error":
+            return  # never hide a failed reply or another problem behind a performance note
         self._status[part] = (state, _clean(message))
         if part == "notice":
-            self._notice_timer.start() if state == "error" else self._notice_timer.stop()
+            self._notice_timer.start() if state in ("error", "warning") else self._notice_timer.stop()
         self._show_status()
 
     def set_level(self, level: float) -> None:
@@ -3637,6 +3639,8 @@ class CaptionWindow(QWidget):
             long, error = notice, True
         if not long and self.speak.button.isChecked() and self._mic[0] == "error":
             long, error = self._mic[1], True
+        if not long and notice_state == "warning":
+            long = notice
         self.status.light.set_state(light)
         self.status.words.setText(words)
         self.banner.show_message(long, error)

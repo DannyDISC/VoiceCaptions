@@ -990,6 +990,22 @@ class StartTest(unittest.TestCase):
                         setup.prepare_engine()
 
 
+class OlderCpuTest(unittest.TestCase):
+    def test_one_soft_warning_after_start_even_if_the_engine_restarts(self) -> None:
+        bridge = mock.Mock()
+        controller = app.Controller(ROOT, Settings(), bridge)
+        self.addCleanup(controller.stop)
+        engine = controller._engine = mock.Mock(safe=False, fast=True, experimental=False)
+        controller._on_speech_status("ok", "Ready")
+        engine.experimental = True
+        controller._on_speech_status("waiting", "Loading")
+        note = mock.call("notice", "warning", app.SpeechEngine.EXPERIMENTAL)
+        self.assertNotIn(note, bridge.status.emit.call_args_list)
+        for _ in range(2):
+            controller._on_speech_status("ok", "Ready")
+        self.assertEqual(bridge.status.emit.call_args_list.count(note), 1)
+
+
 class SettingsTest(unittest.TestCase):
     def test_saves_loads_and_survives_damage(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

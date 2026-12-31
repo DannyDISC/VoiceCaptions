@@ -22,9 +22,16 @@ the words must be simple, and the program must say it when something is broken.
 | 1.14.0-dev | The program itself in nine languages |
 | 1.15.0-dev | My words, a gold star for your name in captions and VR, and a second check for unclear speech |
 
+## 1.16.0-dev for testers
+
+- **Older processors (Experimental)**. PCs without AVX2 automatically try a compatible speech library. The app still uses Vulkan. Captions may be slow.
+- **Windows 10 22H2, 64-bit (Experimental)**. Try All PC sound with caption sharing off if capturing one app fails.
+- Both features still need testing on real older PCs. Windows 11 with AVX2 remains the recommended setup.
+
 ## Help we need now
 
 - **My words:** try a correction and check whether the gold star appears when someone calls you in VR.
+- **Older processors:** does the app reach Listening and show real captions? Try the Fast AI and tell us how long words take to appear.
 - **Unclear speech:** compare the same noisy clip with **Check unclear speech again** on and off. Tell us if the words improve or arrive late.
 - **NVIDIA:** the CUDA engine is not tested on a real card yet.
 - **ROCm:** the full download with the button, and the speed while VRChat runs.

@@ -36,6 +36,10 @@ You need Windows and Python 3.14 (64-bit). See [Build it from the code](README.m
 
 `tools/make_exe.py` builds the program and the zip for a release.
 
+The experimental x64 speech library is in `voicecaptions/native/ggml-cpu.dll`. To reproduce it, see
+`tools/build_compat.py`. It takes a local archive of the same Whisper source revision and checks the result against
+the shipped file. Keep the standard AVX2 engine unchanged. Try both paths before a release.
+
 ## Rules
 
 - **Visible:** never tell the person something only with a sound.

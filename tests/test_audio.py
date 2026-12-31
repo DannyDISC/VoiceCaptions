@@ -401,6 +401,22 @@ class DeafReader(FakeReader):
         return np.zeros(0, np.float32)
 
 
+class OlderWindowsTest(unittest.TestCase):
+    def test_failed_app_capture_does_not_switch_to_all_pc_sound(self):
+        for build in (19045, 22631):
+            tell = mock.Mock()
+            worker = audio._Worker("app:VRChat.exe", mock.Mock(), tell)
+            target = worker._target
+            with mock.patch.object(audio.sys, "getwindowsversion", return_value=mock.Mock(build=build)), \
+                    self.assertLogs("voicecaptions.audio", "WARNING"):
+                for _ in range(3):
+                    worker._lost(OSError())
+            self.assertIs(worker._target, target)
+            state, message = tell.call_args.args
+            self.assertEqual(state, "error")
+            self.assertEqual("All PC sound" in message, build == 19045)
+
+
 class WorkerTest(unittest.TestCase):
     """Following, losing and finding sources again, with made-up sources."""
 

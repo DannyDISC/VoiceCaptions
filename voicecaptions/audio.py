@@ -1120,6 +1120,9 @@ class _Worker(threading.Thread):
             log.warning("Lost %s: %s", self._target.log_name, error, exc_info=not isinstance(error, OSError))
         if self._failures < 3:
             self._status("waiting", f"Connecting to {self._target.name}...")
+        elif isinstance(self._target, _AppTarget) and sys.getwindowsversion().build < 20348:
+            # Per-app loopback is not supported on all Windows 10 builds. Never broaden capture automatically.
+            self._status("error", "Windows 10 could not capture this app. Try All PC sound with caption sharing off.")
         else:
             self._status("error", f"Cannot listen to {self._target.name}. Trying again.")
 

@@ -32,6 +32,9 @@ SMALL_MODEL = "ggml-large-v3-q5_0.bin"   # the Best speech AI
 # Versions before 1.8.0 used the same AI with more exact numbers. It needs twice the graphics memory.
 FULL_MODEL, FULL_MODEL_SIZE = "ggml-large-v3.bin", 3095033483
 ENGINE_ZIP_SHA256 = "e31ca33a055162f49f1460edfb0c2134025816b6fb44a3a77854242df28e55f9"
+# Same Whisper revision as the release, built for baseline x64. See tools/build_compat.py.
+COMPAT_CPU = Path("voicecaptions/native/ggml-cpu.dll")
+COMPAT_SHA256 = "393c0fb32b74e2ee599b1def758e6a6a83dd800950f5c99f0f632f399bbd638a"
 
 HF_WHISPER = (
     "https://huggingface.co/ggerganov/whisper.cpp/resolve/"
@@ -304,6 +307,28 @@ def _install_verified(path: Path, data: bytes, digest: str) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+def compatible_engine(engine: Path) -> Path:
+    """Give older processors an isolated copy with the portable CPU library beside the server.
+
+    Windows loads the DLLs beside the executable first. Never overwrite the regular engine or
+    change PATH. Reuse only checked files, including after an update or an interrupted copy.
+    """
+    source = engine / "bin" / "Release"
+    target = engine / "bin" / "Experimental"
+    portable = engine.parent / COMPAT_CPU
+    if not is_good(portable, None, COMPAT_SHA256):
+        raise ValueError("missing or damaged portable CPU library")
+    if target.is_symlink() or target.is_junction():
+        raise ValueError("unexpected engine folder")
+    for name, digest in (ENGINE_FILES | RUNTIME_FILES | {"ggml-cpu.dll": COMPAT_SHA256}).items():
+        dest = target / name
+        if not dest.is_symlink() and is_good(dest, None, digest):
+            continue
+        original = portable if name == "ggml-cpu.dll" else source / name
+        _install_verified(dest, original.read_bytes(), digest)
+    return target
+
+
 def repair_engine_locally() -> list[str]:
     """At startup, only use known good files on this PC. Return any unresolved names."""
     bad = bad_engine_files(verify_runtime=True)
@@ -374,7 +399,9 @@ def make_small_model(models: Path = MODELS, engine: Path = ENGINE,
     new = target.with_name(target.name + ".new")
     try:
         # Names without a folder: the tool cannot open a path with letters outside the Windows code page.
-        process = subprocess.Popen([str(engine / "bin" / "Release" / "whisper-quantize.exe"), FULL_MODEL, new.name, "q5_0"],
+        from voicecaptions import pc
+        folder = engine / "bin" / "Release" if pc.has_avx2() else compatible_engine(engine)
+        process = subprocess.Popen([str(folder / "whisper-quantize.exe"), FULL_MODEL, new.name, "q5_0"],
                                    cwd=models, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL,
                                    creationflags=subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS)
@@ -389,7 +416,7 @@ def make_small_model(models: Path = MODELS, engine: Path = ENGINE,
             return False
         os.replace(new, target)
         return True
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return False
     finally:
         try:

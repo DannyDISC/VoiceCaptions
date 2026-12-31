@@ -122,6 +122,13 @@ class FilesTest(Case):
                 self.assertEqual(text, text.strip(), (code, english))
                 self.assertTrue(text, (code, english))
 
+    def test_older_cpu_messages_are_available_in_all_languages(self):
+        engine = speech.SpeechEngine
+        for code in OTHERS:
+            words.choose(code)
+            for text in (engine.EXPERIMENTAL, engine._TOO_OLD, engine._COMPAT_MISSING):
+                self.assertEqual(words.untranslated(text), [], (code, text))
+
     def test_the_notes_of_the_speech_ai(self) -> None:
         self.assertEqual(set(ui.SPEECH_NOTES), {speech.MISSED, speech.UNCLEAR})
         self.assertLessEqual({*ui.SPEECH_NOTES, vr.LOOK, *(text for text, _ in vr.TEST), *(each.label for each in CATEGORIES)},
@@ -251,6 +258,30 @@ class WindowTest(test_ui.WindowCase):
         window.settings_page.set_engine("The translator is ready.")
         self.assertNotEqual(window.settings_page.engine.text(), "The translator is ready.")
         self.assertIn("The translator is ready.", self.copied(window.settings_page.copy_pc))
+
+    def test_experimental_notice_is_temporary_and_does_not_hide_problems(self):
+        words.choose("ru")
+        window = self.make(400, 440)
+        self.ready(window)
+        message = speech.SpeechEngine.EXPERIMENTAL
+        window.set_status("notice", "warning", message)
+        test_ui.pump()
+        self.assertIn("Экспериментальный", window.banner.text())
+        self.assertEqual(window.status.light.state, "listening")
+        self.assertEqual(window.banner._icon.color, ui.WARN)
+        self.assertTrue(window._notice_timer.isActive())
+        self.assertGreater(window.view.height(), 60)
+        window.set_status("engine", "ok", "Speech AI in use: Fast, on GTX 1660 Ti, safe graphics mode off\n" + message)
+        window._notice_timer.timeout.emit()
+        self.assertFalse(window.banner.text())
+        self.assertIn("Экспериментальный", window.settings_page.engine.text())
+        window.set_status("speech", "error", speech.SpeechEngine._NO_MEMORY)
+        window.set_status("notice", "warning", message)
+        self.assertEqual(window.banner.text(), words.tr(speech.SpeechEngine._NO_MEMORY))
+        self.assertEqual(window.banner._icon.color, ui.BAD)
+        window.set_status("notice", "error", "Failed reply")
+        window.set_status("notice", "warning", message)
+        self.assertEqual(window.banner.text(), "Failed reply")
 
     def test_the_narrowest_window_is_wide_enough(self) -> None:
         for code in words.PROGRAM_LANGUAGES:

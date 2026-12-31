@@ -110,13 +110,15 @@ class LocalRepairTest(unittest.TestCase):
     def test_release_includes_runtime_but_excludes_private_and_optional_files(self) -> None:
         self.assertEqual(run.bad_files(repair=True), [])
         self.cache()
+        self.enterContext(mock.patch.object(setup, "COMPAT_SHA256", digest(b"")))
         keep = {"python/python314.zip", "python/python.exe", "voicecaptions/translation_files.py",
-                "licenses/Apache-2.0.txt", "libs/numpy/__init__.py"}
+                "licenses/Apache-2.0.txt", "libs/numpy/__init__.py", setup.COMPAT_CPU.as_posix()}
         skip = {"settings.json", "log.txt", "crash.txt", "models/large.gguf", "models/large.gguf.part",
                 "models/foreign.onnx", "engine/bin/Release/llama-server.exe", "engine/translator/ggml.dll",
                 "voicecaptions/__pycache__/app.pyc", "voicecaptions/app.py.tmp", "licenses/log.txt.1",
                 "python/download.zip", "python/llama.dll", "libs/numpy/broken.part", "libs/numpy/settings.json",
-                "libs/numpy/~backup.py", "libs/llama/llama.dll"}
+                "libs/numpy/~backup.py", "libs/llama/llama.dll", "voicecaptions/native/other.dll",
+                "engine/bin/Experimental/whisper-server.exe"}
         for name in keep | skip:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -131,6 +133,10 @@ class LocalRepairTest(unittest.TestCase):
             self.assertEqual(len(included), len(paths))
             self.assertTrue(keep <= included)
             self.assertFalse(skip & included)
+            (self.root / setup.COMPAT_CPU).write_bytes(b"broken")
+            with self.assertRaisesRegex(SystemExit, "experimental CPU"):
+                make_exe.release_files()
+            (self.root / setup.COMPAT_CPU).write_bytes(b"")
             self.assertNotIn(self.cached, paths)
             self.assertEqual({p.name for p in paths if p.parent == self.folder},
                              {self.server.name, *self.runtimes})
@@ -143,6 +149,51 @@ class LocalRepairTest(unittest.TestCase):
             (self.qt / "vcomp140.dll").write_bytes(b"broken")
             with self.assertRaisesRegex(SystemExit, "PySide6"):
                 make_exe.release_files()
+
+
+class CompatibilityTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.engine = self.root / "engine"
+        self.release = self.engine / "bin" / "Release"
+        self.release.mkdir(parents=True)
+        self.portable = self.root / setup.COMPAT_CPU
+        self.portable.parent.mkdir(parents=True)
+        self.portable.write_bytes(b"portable")
+        self.original = {"ggml-cpu.dll": b"AVX2", "ggml-vulkan.dll": b"vulkan",
+                         "whisper-server.exe": b"server", "whisper-quantize.exe": b"quantize"}
+        self.enterContext(mock.patch.multiple(setup, COMPAT_SHA256=digest(b"portable"),
+                                              ENGINE_FILES={name: digest(data) for name, data in self.original.items()},
+                                              RUNTIME_FILES={"runtime.dll": digest(b"runtime")}))
+        self.original["runtime.dll"] = b"runtime"
+        for name, data in self.original.items():
+            (self.release / name).write_bytes(data)
+        self.enterContext(mock.patch.object(setup, "download", side_effect=AssertionError("no downloads")))
+
+    def test_portable_folder_is_separate_checked_and_repaired(self):
+        expected = self.original | {"ggml-cpu.dll": b"portable"}
+        (self.release / "extra.dll").touch()
+        target = setup.compatible_engine(self.engine)
+        self.assertEqual(target, self.engine / "bin" / "Experimental")
+        self.assertEqual({path.name: path.read_bytes() for path in target.iterdir()}, expected)
+        with mock.patch.object(setup, "_install_verified", side_effect=AssertionError("unchanged")):
+            self.assertEqual(setup.compatible_engine(self.engine), target)
+        (target / "ggml-cpu.dll").write_bytes(b"AVX2")
+        (target / "runtime.dll").unlink()
+        setup.compatible_engine(self.engine)
+        for name, data in self.original.items():
+            self.assertEqual((self.release / name).read_bytes(), data)
+            self.assertEqual((target / name).read_bytes(), expected[name])
+
+    def test_never_copies_a_broken_library_or_server(self):
+        self.portable.write_bytes(b"old")
+        with self.assertRaises(ValueError):
+            setup.compatible_engine(self.engine)
+        self.portable.write_bytes(b"portable")
+        (self.release / "whisper-server.exe").write_bytes(b"wrong")
+        with self.assertRaises(ValueError):
+            setup.compatible_engine(self.engine)
+        self.assertFalse((self.engine / "bin/Experimental/whisper-server.exe").exists())
 
 
 class GuidedRepairTest(unittest.TestCase):
@@ -332,6 +383,12 @@ class SmallModelTests(unittest.TestCase):
         self.assertTrue(self.make(b"small"))
         self.assertEqual(self.small.read_bytes(), b"small")
         self.assertEqual(self.names(), {setup.FULL_MODEL, setup.SMALL_MODEL})   # an older version needs the big one
+
+    def test_an_older_cpu_uses_the_compatible_tool_for_an_old_model(self) -> None:
+        with mock.patch("voicecaptions.pc.has_avx2", return_value=False), \
+                mock.patch.object(setup, "compatible_engine", return_value=self.engine / "bin/Experimental") as prepare:
+            self.assertTrue(self.make(b"small"))
+            prepare.assert_called_once_with(self.engine)
 
     def test_a_wrong_result_is_never_used(self) -> None:
         for data, code in ((b"wrong", 0), (b"small", 3), (None, 0)):

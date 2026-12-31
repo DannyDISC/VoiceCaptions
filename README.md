@@ -24,7 +24,7 @@ your PC.
   VRChat, and captions when you turn that on.
 - **The program in 9 languages:** English, Deutsch, Español, Français, Português (Brasil), Русский, 日本語, 한국어 and 简体中文.
 
-> **This is a dev version (1.15.0-dev) for testers.** Until now it ran on only two PCs: one with
+> **This is a dev version (1.16.0-dev) for testers.** Until now it ran on only two PCs: one with
 > AMD Radeon RX 7900 XT, AMD Ryzen 7 7800X3D and Windows 11, and the PC of a tester with **NVIDIA GeForce RTX 4090** and a modern
 > **Intel** processor. Others should work, but **nobody has tested them yet**.
 > If you try it, please [tell us how it went](#help-to-test).
@@ -35,13 +35,29 @@ your PC.
 
 | Part | What should work |
 |---|---|
-| Windows | Windows 11, 64-bit |
+| Windows | Windows 11, 64-bit. Windows 10 22H2, 64-bit, is experimental and untested. |
 | Graphics card | A card with Vulkan and a new driver. **NVIDIA** GeForce RTX 30, 40 and 50 (newer ones probably too), **AMD** Radeon RX, **Intel** Arc. Tested until now: RX 7900 XT and RTX 4090. |
 | Graphics memory | 1 GB free for the **Fast** AI, 2 GB free for the **Best** AI. Other languages than English need about 1.7 GB more, and the fast AI voice 3.6 GB more. In VR, use **Fast** if the card has 8 GB or less. |
-| Processor | **Every AMD Ryzen. Intel Core from 2013 or newer, and Core Ultra.** Some old or cheap ones (many Pentium and Celeron) cannot run it. The program tells you. |
+| Processor | 64-bit Intel or AMD. AVX2 is recommended. Older processors without AVX2 automatically try **Experimental mode**. |
 
 The program chooses the fastest graphics card and the AI size by itself. Graphics chips inside the processor may work, but
 captions can come late. Without a graphics card for Vulkan it does not work: the processor alone is too slow for live captions.
+
+On **Windows 10**, start with **What to listen to > All PC sound** or choose a headset. Keep caption sharing off
+while testing because other apps may be heard. Capturing one app requires a [Windows audio feature](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/)
+that Microsoft lists for build 20348 or later. If one app fails, Voice Captions suggests a different source and waits for your choice.
+
+### Experimental mode for older processors
+
+When Windows reports that AVX2 is unavailable, including on processors with only AVX 1.0,
+Voice Captions tries a compatible version of the speech library.
+It still uses your graphics card and the same speech models. It needs about 60 MB of extra disk space for local
+copies of the engine files and no extra download. PCs with AVX2 keep using the standard version.
+
+If you see a yellow message and **Listening**, captions are running. The message goes away after a few seconds.
+You can check the mode again under **Settings > AI size**. If captions arrive late, choose **Fast** and
+turn off **Translate words while people talk**. Some older PCs may still be unable to run the speech AI.
+We have tested this mode on a newer PC with the compatibility library selected. We still need tests on older hardware.
 
 ## Start
 
@@ -411,7 +427,8 @@ Swear words are not hidden.
 | Missing speech or translation files | Choose **Download and repair** if offered. The app checks the files and tries again. |
 | "Voice Captions is already open" | Look for it in the taskbar. |
 | "No graphics card for the speech AI was found" | Install the newest driver for your graphics card and restart the PC. The card must support Vulkan. |
-| "This PC's processor cannot run the speech AI" | The speech AI needs AMD Ryzen, or Intel Core from 2013 or newer (AVX2). |
+| "Experimental mode could not start" | Extract the full VoiceCaptions.zip into a short folder where you can save files. Check that there is free disk space. |
+| "The speech AI cannot run on this processor" | The engine stopped on an unsupported instruction. Typed replies still work. Please tell us your processor model and app version. |
 | "The speech AI cannot start", or "The graphics card is too slow, or its driver hangs" | 1. Choose **Settings > AI size > Fast**. 2. Turn on **Safe graphics mode**. 3. Install the newest driver for your graphics card. 4. If nothing helps, please send a [test report](#help-to-test). |
 | "The Fast AI is used until you open the program again" | The graphics card was too full or too slow for the **Best** AI. Close games, then open the program again. |
 | Captions stop, repeat the same words, or make no sense | Turn on **Settings > AI size > Safe graphics mode**. |

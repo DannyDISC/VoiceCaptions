@@ -811,7 +811,7 @@ HTTPServer(("127.0.0.1", int(args[args.index("--port") + 1])), Answer).serve_for
 class OtherPcTest(unittest.TestCase):
     """PCs that are not here: other graphics cards, too little memory, old processors, bad drivers."""
 
-    def start(self, kind: str, model: str = "best", **options) -> SpeechEngine:
+    def start(self, kind: str, model: str = "best", *, avx2: bool = True, **options) -> SpeechEngine:
         class Engine(SpeechEngine):
             _FIRST_SECONDS = 1
             _SLOW_SECONDS = 0.3
@@ -824,7 +824,8 @@ class OtherPcTest(unittest.TestCase):
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).touch()
         self.told, self.notes = [], []
-        engine = Engine(folder, model, lambda *status: self.told.append(status), on_note=self.notes.append, **options)
+        with mock.patch.object(pc, "has_avx2", return_value=avx2):
+            engine = Engine(folder, model, lambda *status: self.told.append(status), on_note=self.notes.append, **options)
         self.addCleanup(engine.stop)
         cards = [pc.Card("NVIDIA GeForce RTX 4070", "1", 12 * pc.GB), pc.Card("NVIDIA GeForce RTX 3050", "1", 4 * pc.GB)]
         self.enterContext(mock.patch.object(pc, "cards", return_value=cards))
@@ -954,7 +955,7 @@ class OtherPcTest(unittest.TestCase):
         self.assertEqual(ctypes.windll.kernel32.GetErrorMode() & 3, 3)
 
     def test_reasons_that_stay_are_named_once(self):
-        for kind, words in (("old", "processor cannot run"), ("no file", "missing or damaged"),
+        for kind, words in (("old", "cannot run on this processor"), ("no file", "missing or damaged"),
                             ("damaged", "missing or damaged"), ("no card", "No graphics card")):
             with self.subTest(kind):
                 engine = self.start(kind)
@@ -964,10 +965,35 @@ class OtherPcTest(unittest.TestCase):
                 self.assertFalse(engine.ready)
 
     def test_a_processor_without_avx2(self):
-        with mock.patch.object(pc, "processor_fits", return_value=False):
-            self.start("fine")
+        def prepare(root):
+            folder = root / "bin" / "Experimental"
+            folder.mkdir()
+            (folder / "whisper-server.exe").touch()
+            return folder
+        with mock.patch("setup.compatible_engine", side_effect=prepare) as copied:
+            engine = self.start("fine", model="fast", avx2=False)
+            self.assertTrue(wait_for(lambda: self.told and self.told[-1][0] == "ok", 15))
+            copied.assert_called_once_with(engine._engine_dir)
+            self.assertTrue(engine.ready)
+            self.assertEqual(engine._exe.parent.name, "Experimental")
+            self.assertIn(SpeechEngine.EXPERIMENTAL, engine.summary)
+            self.assertEqual(self.notes, [])
+            self.assertIsNotNone(self.ask(engine))
+
+    def test_a_broken_portable_library_never_runs_the_avx2_one(self):
+        with mock.patch("setup.compatible_engine", side_effect=ValueError("bad hash")):
+            engine = self.start("fine", avx2=False)
             self.assertTrue(wait_for(lambda: self.told, 5))
-        self.assertEqual(self.told, [("error", SpeechEngine._TOO_OLD)])
+            self.assertEqual(self.told, [("error", SpeechEngine._COMPAT_MISSING)])
+            self.assertFalse(engine.ready)
+            self.assertIsNone(engine._process)
+
+    def test_an_unsupported_instruction_in_experimental_mode_stops_once(self):
+        with mock.patch("setup.compatible_engine", side_effect=lambda root: root / "bin" / "Release"):
+            engine = self.start("old", avx2=False)
+            self.assertTrue(wait_for(lambda: not engine._thread.is_alive(), 10))
+            self.assertEqual([text for state, text in self.told if state == "error"], [SpeechEngine._TOO_OLD])
+            self.assertFalse(engine.ready)
 
 
 class PcTest(unittest.TestCase):
@@ -975,7 +1001,7 @@ class PcTest(unittest.TestCase):
         text = pc.describe()
         self.assertIn("Processor: ", text)
         self.assertNotIn(os.environ["USERNAME"].lower(), text.lower())
-        self.assertTrue(pc.processor_fits())
+        self.assertEqual("no AVX2" in text, not pc.has_avx2())
 
     def test_cards_that_are_no_longer_in_the_pc(self):
         self.assertTrue(pc.cards())
