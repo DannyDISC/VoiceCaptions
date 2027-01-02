@@ -507,7 +507,7 @@ You do not need to install Python.
 1. Open **Releases** and download **VoiceCaptions.zip**. You do not need a GitHub account.
    Do not use "Source code": that is only the code.
 2. Right click the zip, choose **Extract All**, and open the folder **VoiceCaptions**.
-3. Open **Voice Captions.exe** and choose **Download and repair** to get the two speech models (about 3.6 GB).
+3. Open **Voice Captions.exe** and choose **Download and repair** to get the two speech models (about 1.6 GB).
    Wait for the app to finish. If the download stops, try again to continue it.
 
 Later, the app can [update itself](#updates).

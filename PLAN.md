@@ -28,6 +28,10 @@ the words must be simple, and the program must say it when something is broken.
 - **Windows 10 22H2, 64-bit (Experimental)**. Try All PC sound with caption sharing off if capturing one app fails.
 - Both features still need testing on real older PCs. Windows 11 with AVX2 remains the recommended setup.
 
+## Next: 1.17.0-dev
+
+- **Change the caption language quickly:** a button in the main window, so that you do not need to open Settings.
+
 ## Help we need now
 
 - **My words:** try a correction and check whether the gold star appears when someone calls you in VR.
