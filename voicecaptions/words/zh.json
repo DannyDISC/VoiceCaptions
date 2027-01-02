@@ -644,5 +644,8 @@
 "Select a whole word from the original caption.": "请在原始字幕中选择完整的词。",
 "Check unclear speech again": "再次识别听不清的话",
 "One more try on this PC when there is time. Words marked (?) may be wrong. If speech is often unclear, choose one app and the language people speak.": "时间允许时会在这台电脑上再试一次。标有 (?) 的话可能有误。如果经常听不清，请只选择一个应用，并指定对方说的语言。",
-"Fix names and mark your name in captions and VR.": "纠正名字，并在字幕和 VR 中突出显示你的名字。"
+"Fix names and mark your name in captions and VR.": "纠正名字，并在字幕和 VR 中突出显示你的名字。",
+"One press changes it. New captions come in that language.": "按一下即可更改。新字幕会使用该语言。",
+"Other people in VRChat read your captions too. This changes the language for them.": "VRChat 里的其他人也会看到你的字幕。他们看到的语言也会改变。",
+"All languages": "所有语言"
 }

@@ -28,6 +28,8 @@ def tidy_phrases(phrases: list[str]) -> list[str]:
     return list(dict.fromkeys(filter(None, rows)))[:MAX_PHRASES]
 
 
+# The caption languages that one press chooses, before the person has chosen others
+QUICK_LANGUAGES = ("en", "ja", "ko", "es", "fr", "de", "pt", "ru", "zh")
 VR_PLACES = ("face", "left", "right", "room")
 VR_LIMITS = {"vr_size": (40, 250), "vr_distance": (50, 400), "vr_height": (-100, 100), "vr_opacity": (30, 100)}
 
@@ -43,6 +45,7 @@ class Settings:
     caption_language: str = "en"  # text after a sentence ends
     caption_second: bool = False  # also show finished lines in a second language
     caption_second_language: str = "en"
+    quick_languages: list[str] = field(default_factory=list)  # see quick_choices(); empty until one was changed
     model: str = "best"            # "best" (large-v3) or "fast" (medium)
     live: bool = True              # show words while the person is still talking
     live_translate: bool = False   # translate these words too. Off at first: it is more work for the graphics card
@@ -127,6 +130,16 @@ class Settings:
     def caption_languages(self) -> list[str]:
         return self._languages(CAPTION_CHOICES)
 
+    def quick_choices(self) -> list[str]:
+        """The caption languages that one press chooses. Each keeps its place, so that the person finds it again. A new
+        one comes first, and the last one that is not in use makes room."""
+        used = self.caption_languages()
+        codes = list(dict.fromkeys(self.quick_languages or ["en", *self.reply_languages(), *QUICK_LANGUAGES]))
+        codes = [code for code in used if code not in codes] + codes
+        while len(codes) > len(QUICK_LANGUAGES):
+            codes.remove(next(code for code in reversed(codes) if code not in used))
+        return codes
+
     def reply_languages(self) -> list[str]:
         """[] when the person's own words are sent."""
         return self._languages(REPLY_CHOICES) if self.vrchat else []
@@ -184,6 +197,7 @@ class Settings:
         for _, name in CAPTION_CHOICES + REPLY_CHOICES:
             if getattr(settings, name) not in CAPTION_LANGUAGES:
                 setattr(settings, name, getattr(cls, name))  # the default
+        settings.quick_languages = [code for code in settings.quick_languages if code in CAPTION_LANGUAGES]
         if settings.model not in ("best", "fast"):
             settings.model = "best"
         if settings.graphics not in ("vulkan", "rocm", "cuda"):

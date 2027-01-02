@@ -24,7 +24,7 @@ your PC.
   VRChat, and captions when you turn that on.
 - **The program in 9 languages:** English, Deutsch, Español, Français, Português (Brasil), Русский, 日本語, 한국어 and 简体中文.
 
-> **This is a dev version (1.16.0-dev) for testers.** Until now it ran on only two PCs: one with
+> **This is a dev version (1.17.0-dev) for testers.** Until now it ran on only two PCs: one with
 > AMD Radeon RX 7900 XT, AMD Ryzen 7 7800X3D and Windows 11, and the PC of a tester with **NVIDIA GeForce RTX 4090** and a modern
 > **Intel** processor. Others should work, but **nobody has tested them yet**.
 > If you try it, please [tell us how it went](#help-to-test).
@@ -83,7 +83,12 @@ An AI made these translations, and **nobody who speaks the languages has checked
 
 ## Choose a caption language
 
-Open **Settings > Caption language**. Choose **Korean**, **French** or another language.
+Press the button with the language in the top row of the main window, for example **English**. Then press **Korean**, **French** or
+another one. New captions come in that language at once, or as soon as the translator is ready. In a small window the button has only
+letters, such as **EN**. Languages that you used stay on this page, and **All languages** has the others. If you show two languages,
+press the second one to make it the first: they change places.
+
+The same choice is in **Settings > Caption language**.
 Leave **Spoken language** on **Auto** if people speak different languages.
 
 English is the default. It works without the extra translator.

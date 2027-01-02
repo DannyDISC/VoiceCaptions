@@ -21,16 +21,13 @@ the words must be simple, and the program must say it when something is broken.
 | 1.13.0-dev | Live words in the VRChat chatbox (off at first) |
 | 1.14.0-dev | The program itself in nine languages |
 | 1.15.0-dev | My words, a gold star for your name in captions and VR, and a second check for unclear speech |
+| 1.17.0-dev | A button in the main window changes the caption language with two presses |
 
 ## 1.16.0-dev for testers
 
 - **Older processors (Experimental)**. PCs without AVX2 automatically try a compatible speech library. The app still uses Vulkan. Captions may be slow.
 - **Windows 10 22H2, 64-bit (Experimental)**. Try All PC sound with caption sharing off if capturing one app fails.
 - Both features still need testing on real older PCs. Windows 11 with AVX2 remains the recommended setup.
-
-## Next: 1.17.0-dev
-
-- **Change the caption language quickly:** a button in the main window, so that you do not need to open Settings.
 
 ## Help we need now
 

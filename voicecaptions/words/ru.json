@@ -644,5 +644,8 @@
 "Select a whole word from the original caption.": "Выделите целое слово в исходных субтитрах.",
 "Check unclear speech again": "Перепроверять неразборчивую речь",
 "One more try on this PC when there is time. Words marked (?) may be wrong. If speech is often unclear, choose one app and the language people speak.": "Если есть время, программа попробует ещё раз на этом ПК. Слова с (?) могут быть неверными. Если речь часто неразборчива, выберите одно приложение и язык разговора.",
-"Fix names and mark your name in captions and VR.": "Исправляйте имена и выделяйте своё имя в субтитрах и в VR."
+"Fix names and mark your name in captions and VR.": "Исправляйте имена и выделяйте своё имя в субтитрах и в VR.",
+"One press changes it. New captions come in that language.": "Одно нажатие меняет язык. Новые субтитры будут на этом языке.",
+"Other people in VRChat read your captions too. This changes the language for them.": "Другие люди в VRChat тоже читают ваши субтитры. Для них язык тоже изменится.",
+"All languages": "Все языки"
 }

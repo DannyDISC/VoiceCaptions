@@ -644,5 +644,8 @@
 "Select a whole word from the original caption.": "원래 자막에서 단어 전체를 선택하세요.",
 "Check unclear speech again": "불분명한 말 다시 확인",
 "One more try on this PC when there is time. Words marked (?) may be wrong. If speech is often unclear, choose one app and the language people speak.": "시간이 되면 이 PC에서 한 번 더 시도합니다. (?)가 붙은 말은 틀릴 수 있어요. 자주 불분명하게 나온다면 앱 하나와 사람들이 말하는 언어를 선택하세요.",
-"Fix names and mark your name in captions and VR.": "이름을 수정하고 자막과 VR에서 내 이름을 강조합니다."
+"Fix names and mark your name in captions and VR.": "이름을 수정하고 자막과 VR에서 내 이름을 강조합니다.",
+"One press changes it. New captions come in that language.": "한 번 누르면 바뀝니다. 새 자막은 그 언어로 나옵니다.",
+"Other people in VRChat read your captions too. This changes the language for them.": "VRChat의 다른 사람들도 이 자막을 읽습니다. 그 사람들에게 보이는 언어도 바뀝니다.",
+"All languages": "모든 언어"
 }

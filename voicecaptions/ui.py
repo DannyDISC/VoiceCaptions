@@ -1114,6 +1114,10 @@ class FitLabel(QLabel):
 
 
 class StatusBar(QFrame):
+    arranged = Signal()  # it has more or fewer rows now
+
+    STATES = ("Someone is talking", "Captions are off")  # the longest words that stand there often
+
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("bar")
@@ -1123,6 +1127,11 @@ class StatusBar(QFrame):
         self.source = FitLabel("")
         self.source.setStyleSheet(f"font-size: 15px; color: {DIM};")
         self.meter = LevelMeter()
+        self.language = _button("English")  # of the captions
+        self.language.setObjectName("choice")
+        self.language.setAccessibleName("Caption language")
+        self._codes: list[str] = []
+        self._narrow = self._two_rows = False
         self.pause = _button("Pause", "pause")
         self.pause.setCheckable(True)
         self.clear = _button("Clear", "clear")
@@ -1137,6 +1146,7 @@ class StatusBar(QFrame):
         status.addWidget(self.light)
         status.addLayout(texts, 3)
         status.addWidget(self.meter, 2)
+        status.addWidget(self.language)
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
         for button in (self.pause, self.clear, self.settings):
@@ -1147,16 +1157,57 @@ class StatusBar(QFrame):
         self._box.addLayout(status, 1)
         self._box.addLayout(buttons)
 
+    def set_languages(self, codes: list[str]) -> None:
+        """The languages of the captions now, for the button that changes them."""
+        self._codes = codes
+        self.language.setAccessibleDescription(" + ".join(_names(codes)))
+        self._arrange()
+
     def set_narrow(self, narrow: bool) -> None:
+        self._narrow = narrow
+        self._arrange()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self._arrange()
+
+    def _arrange(self) -> None:
+        """One row when everything fits in it, else the three buttons get a row of their own."""
+        buttons = self.pause, self.clear, self.settings
+        state = max(QFontMetrics(_font(19)).horizontalAdvance(tr(words)) for words in self.STATES) + 1
+        for button in buttons:
+            button.setIconSize(QSize(26, 20))
+        beside = sum(button.sizeHint().width() for button in buttons) + 2 * 8 + 12  # the buttons and the gaps
+        room = self.width() - 24 - self.light.width() - 3 * 10  # for the words, the sound bars and the languages
+        self.language.setText(self._signs())
+        self.language.setIcon(QIcon())
+        narrow = self._narrow or room - beside < state + 84 + self.language.sizeHint().width()
         directions = QBoxLayout.Direction
         self._box.setDirection(directions.TopToBottom if narrow else directions.LeftToRight)
         self._box.setSpacing(6 if narrow else 12)
         # The words of some languages are long. Then the smallest window has no room for the signs beside them.
-        buttons = self.pause, self.clear, self.settings
-        for size in (QSize(26, 20), QSize(0, 0)):
+        if narrow and sum(button.sizeHint().width() for button in buttons) > SMALLEST - 40:
             for button in buttons:
-                button.setIconSize(size)
-            if not narrow or sum(button.sizeHint().width() for button in buttons) <= SMALLEST - 40:
+                button.setIconSize(QSize(0, 0))
+        self.meter.setMinimumWidth(56 if narrow else 84)
+        room -= self.meter.minimumWidth() + (0 if narrow else beside)
+        self._show_languages(room - state)
+        self.words.setMinimumWidth(max(1, min(state, room - self.language.sizeHint().width())))  # before the sound bars
+        if narrow != self._two_rows:
+            self._two_rows = narrow
+            self.arranged.emit()
+
+    def _signs(self) -> str:
+        return Raw("\n+ ".join(code.upper() for code in self._codes))
+
+    def _show_languages(self, room: int) -> None:
+        """Their names, or "EN" when the words beside the button need the room."""
+        names = "\n+ ".join(_names(self._codes))
+        for text, icon in ((names, "language"), (names, ""), (self._signs(), "")):
+            self.language.setText(text)
+            self.language.setIcon(_icon(icon, TEXT, space=6) if icon else QIcon())
+            if self.language.sizeHint().width() <= room:
                 break
 
     def room_for(self, text: str) -> bool:
@@ -1608,6 +1659,10 @@ class Row(Worded, QAbstractButton):
         self.updateGeometry()
         self.update()
 
+    def title_width(self) -> int:
+        """How wide it is when the title stands in one line."""
+        return QFontMetrics(_font(18)).horizontalAdvance(tr(self.title)) + sum(self._sides()) + 4
+
     def fits(self, wanted: str) -> bool:
         """Whether the title has these letters, in English or as it is shown."""
         return wanted in self.title.casefold() or wanted in tr(self.title).casefold()
@@ -1720,7 +1775,8 @@ class Row(Worded, QAbstractButton):
 class RowGrid(QWidget):
     """Rows side by side, in as many columns as fit."""
 
-    def __init__(self, rows: Sequence[Row], column: int = 270) -> None:
+    def __init__(self, rows: Sequence[Row], column: int | None = 270) -> None:
+        """`column`: how wide each one is at least, None for as wide as the longest title."""
         super().__init__()
         self._rows, self._column, self._columns = list(rows), column, 1
         self.sorted = False
@@ -1735,6 +1791,16 @@ class RowGrid(QWidget):
         if self.sorted:
             self._rows.sort(key=lambda row: tr(row.title).casefold())
             self._arrange()
+        elif self._column is None:
+            self._fit()
+
+    def show_these(self, rows: Sequence[Row]) -> None:
+        """These rows in this order, and no others."""
+        others = [row for row in self._rows if row not in rows]
+        if [*rows, *others] != self._rows or set(others) != self._hidden:
+            self._rows, self._hidden = [*rows, *others], set(others)
+            self._arrange()
+            self._fit()
 
     def show_only(self, rows: Sequence[Row]) -> None:
         self._hidden = set(self._rows) - set(rows)
@@ -1752,7 +1818,12 @@ class RowGrid(QWidget):
             self._grid.setColumnStretch(column, 1 if column < self._columns else 0)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
-        columns = max(1, event.size().width() // self._column)
+        self._fit()
+
+    def _fit(self) -> None:
+        column = self._column or max((row.title_width() for row in self._rows if row not in self._hidden), default=1)
+        columns = max(1, (self.width() + self._grid.spacing()) // (column + self._grid.spacing()) if self._column is None
+                      else self.width() // column)
         if columns != self._columns:
             self._columns = columns
             self._arrange()
@@ -1911,6 +1982,65 @@ class LanguagePage(Page):
         self._grid.show_only(found)
         self._none.setVisible(not found)
         self.area.verticalScrollBar().setValue(0)  # the first one that fits must be in view
+
+
+class QuickLanguagePage(Page):
+    """One press changes the language of the captions. It is a page and not a menu, because a program that shows this
+    window in VR does not show a menu."""
+
+    picked = Signal(str)
+    changed = Signal(str, object)  # name of the setting, new value
+    open_list = Signal(str)        # name of the setting that gets its language from the long list
+
+    PUBLIC = "Other people in VRChat read your captions too. This changes the language for them."
+
+    def __init__(self) -> None:
+        super().__init__("Caption language")
+        self.box = self.card("", "One press changes it. New captions come in that language.")
+        self.public = _label(self.PUBLIC, "note", wrap=True)
+        self.public.setContentsMargins(16, 0, 16, 4)
+        self.box.addWidget(self.public)
+        self.rows = {code: Row("choice", name) for code, name in CAPTION_LANGUAGES.items()}
+        for code, row in self.rows.items():
+            row.clicked.connect(lambda _=False, code=code: self._press(code))
+        self._grid = RowGrid(list(self.rows.values()), None)
+        self.box.addWidget(self._grid)
+        self.more = Row("link", "All languages")
+        self.more.clicked.connect(lambda: self.open_list.emit("caption_language"))
+        self.box.addWidget(self.more)
+        box = self.card("")
+        self.second_on = Row("switch", "Also show a second language", "Under each finished line, a little smaller")
+        self.second_on.clicked.connect(lambda on: self.changed.emit("caption_second", on))
+        self.second = Row("link", "Second language")
+        self.second.clicked.connect(lambda: self.open_list.emit("caption_second_language"))
+        box.addWidget(self.second_on)
+        box.addWidget(self.second)
+        self._settings: Settings | None = None
+        self._shown = 0.0  # when the page came
+        self.finish()
+
+    def open(self) -> None:
+        self.area.verticalScrollBar().setValue(0)
+        self._shown = time.monotonic()
+
+    def _press(self, code: str) -> None:
+        """The second press of a double click on the button in the main window must not choose a language."""
+        if time.monotonic() - self._shown >= DOUBLE_PRESS:
+            self.picked.emit(code)
+        elif self._settings:
+            self.refresh(self._settings)  # the row has checked itself
+
+    def refresh(self, settings: Settings) -> None:
+        self._settings = settings
+        codes, second = settings.quick_choices(), settings.caption_second and settings.caption_second_language
+        self._grid.show_these([self.rows[code] for code in codes])
+        for code, row in self.rows.items():
+            row.setChecked(code == settings.caption_language)
+            row.set_note("Second language" if code == second and code != settings.caption_language else "")
+        self.public.setVisible(settings.vrchat and settings.vrchat_captions)
+        self.second_on.setChecked(settings.caption_second)
+        self.second.setEnabled(settings.caption_second)
+        self.second.set_note(_about(settings.caption_second_language, AGAIN if second == settings.caption_language else ""))
 
 
 class RepliesPage(Page):
@@ -3396,6 +3526,7 @@ class CaptionWindow(QWidget):
             name: LanguagePage(CAPTION_LANGUAGES, title, first="en", note="No extra files needed")
             for (_, name), title in zip(CAPTION_CHOICES, ("Caption language", "Second language"))}
         self.caption_language_page = self.caption_language_pages["caption_language"]
+        self.quick_page = QuickLanguagePage()
         self.replies_page = RepliesPage()
         self.reply_language_pages = {
             name: LanguagePage(CAPTION_LANGUAGES, title, first="en", note="", not_well=ARABIC_LETTERS)
@@ -3406,7 +3537,7 @@ class CaptionWindow(QWidget):
         self.log_page = LogPage()
         self.pages = QStackedWidget(self)
         for page in (main, self.settings_page, self.source_page, self.language_page, self.program_language_page, self.replies_page, self.notes_page,
-                     *self.caption_language_pages.values(), *self.reply_language_pages.values(),
+                     self.quick_page, *self.caption_language_pages.values(), *self.reply_language_pages.values(),
                      self.mic_page, self.own_language_page, self.typed_language_page, self.voice_page,
                      self.find_voices_page, self.phrases_page, self.my_words_page, self.log_page):
             self.pages.addWidget(page)
@@ -3418,6 +3549,11 @@ class CaptionWindow(QWidget):
         self.status.words.resized.connect(self._show_status)
         self.status.pause.toggled.connect(self._set_paused)
         self.status.clear.clicked.connect(self.view.clear)
+        self.status.language.clicked.connect(self._open_quick_languages)
+        self.quick_page.picked.connect(self._picked_quick_language)
+        self.quick_page.changed.connect(self._change_setting)
+        self.quick_page.open_list.connect(self._open_caption_languages)
+        self.quick_page.back.connect(lambda: self.pages.setCurrentWidget(self._main))
         self.status.settings.clicked.connect(self.open_settings)
         self.speak.button.toggled.connect(self._set_microphone)
         self.reply.say.connect(self._send_reply)
@@ -3434,6 +3570,7 @@ class CaptionWindow(QWidget):
         self.phrases_page.send.connect(self._send_phrase)
         self.phrases_page.changed.connect(lambda phrases: self._change("phrases", phrases))
         self.phrases_page.back.connect(self._close_phrases)
+        self.status.arranged.connect(self._fit_bars)
         self.reply.arranged.connect(self._fit_bars)
         self.settings_page.back.connect(self._close_settings)
         self.settings_page.changed.connect(self._change_setting)
@@ -3479,9 +3616,10 @@ class CaptionWindow(QWidget):
         self.mic_page.picked.connect(lambda source: self._picked("mic", source))
         self.own_language_page.picked.connect(lambda code: self._picked("mic_language", code))
         for name, page in self.caption_language_pages.items():
-            page.picked.connect(lambda code, name=name: self._picked(name, code))
+            page.picked.connect(lambda code, name=name: self._picked_caption_language(name, code))
+            page.back.connect(lambda page=page: self.pages.setCurrentWidget(self._openers.get(page, self.settings_page)))
         for page in (self.source_page, self.language_page, self.program_language_page, self.mic_page, self.own_language_page, self.typed_language_page,
-                     self.voice_page, self.find_voices_page, self.log_page, *self.caption_language_pages.values()):
+                     self.voice_page, self.find_voices_page, self.log_page):
             page.back.connect(lambda: self.pages.setCurrentWidget(self.settings_page))
 
         self._restore_geometry()
@@ -4086,8 +4224,33 @@ class CaptionWindow(QWidget):
             self._open_caption_languages("caption_second_language")  # the same language twice says nothing new
 
     def _open_caption_languages(self, name: str) -> None:
-        self.pages.setCurrentWidget(self.caption_language_pages[name])
+        self._open_over(self.caption_language_pages[name])
         self.caption_language_pages[name].open(getattr(self.settings, name))
+
+    def _picked_caption_language(self, name: str, code: str) -> None:
+        if self._openers.get(self.caption_language_pages[name]) is not self.quick_page:
+            self._picked(name, code)
+        elif name == "caption_language":
+            self._picked_quick_language(code)
+        else:
+            self.pages.setCurrentWidget(self._main)
+            if code != self.settings.caption_second_language:
+                self._change(name, code)
+
+    def _open_quick_languages(self) -> None:
+        self.quick_page.open()
+        self.pages.setCurrentWidget(self.quick_page)
+
+    def _picked_quick_language(self, code: str) -> None:
+        """Back to the captions at once. The second language, when it is chosen here, changes places with the first."""
+        settings, old = self.settings, self.settings.caption_language
+        self.pages.setCurrentWidget(self._main)
+        if code == old:
+            self.quick_page.refresh(settings)  # its row has checked itself
+            return
+        if settings.caption_second and code == settings.caption_second_language:
+            settings.caption_second_language = old
+        self._change("caption_language", code)
 
     def _picked(self, name: str, value: str) -> None:
         self.pages.setCurrentWidget(self.settings_page)
@@ -4098,7 +4261,11 @@ class CaptionWindow(QWidget):
         needed = self.settings.needs_translator()
         row = self.settings_page.switches.get(name)
         stay = self._stay_at(row) if row else None
+        if name.startswith("caption_"):
+            self.settings.quick_languages = self.settings.quick_choices()  # the one that was in use stays in reach
         setattr(self.settings, name, value)
+        if name.startswith("caption_"):
+            self.settings.quick_languages = self.settings.quick_choices()
         if name == "program_language" and program_words.choose(value):
             self._reword()
         if self._reply_in and not self.settings.vrchat:
@@ -4120,6 +4287,9 @@ class CaptionWindow(QWidget):
         if not self.settings.captions:
             self.status.pause.setChecked(False)
         self.status.pause.setEnabled(self.settings.captions)
+        self.status.language.setEnabled(self.settings.captions)
+        self.status.set_languages(self.settings.caption_languages())
+        self.quick_page.refresh(self.settings)
         speaks = self.settings.vrchat and self.settings.speak
         if not speaks:
             self.speak.button.setChecked(False)

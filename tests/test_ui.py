@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import re
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -26,7 +28,8 @@ from PySide6.QtWidgets import (  # noqa: E402
 
 from voicecaptions import __version__, ui  # noqa: E402
 from voicecaptions.events import Caption, Reply as News, SoundEvent, Source  # noqa: E402
-from voicecaptions.settings import Settings  # noqa: E402
+from voicecaptions.languages import CAPTION_LANGUAGES  # noqa: E402
+from voicecaptions.settings import QUICK_LANGUAGES, Settings  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -1843,6 +1846,139 @@ class SettingsPages(WindowCase):
         self.assertTrue(w.settings.live)
         self.click(row)
         self.assertFalse(w.settings.live)
+
+
+class QuickLanguages(WindowCase):
+    """The button in the main window that changes the language of the captions."""
+
+    def open(self, **settings):
+        w = self.make(**settings)
+        self.click(w.status.language)
+        self.assertIs(w.pages.currentWidget(), w.quick_page)
+        w.quick_page._shown = 0.0   # the person has looked at it
+        return w
+
+    def shown(self, w) -> list[str]:
+        return [code for row in w.quick_page._grid._rows for code, each in w.quick_page.rows.items()
+                if each is row and not row.isHidden()]
+
+    def test_two_presses_change_the_language(self):
+        w = self.open()
+        self.assertEqual([code for code, row in w.quick_page.rows.items() if row.isChecked()], ["en"])
+        before = self.shown(w)
+        self.assertEqual(before, list(QUICK_LANGUAGES))
+        self.click(w.quick_page.rows["fr"])
+        self.assertIs(w.pages.currentWidget(), w._main)
+        self.assertEqual((w.settings.caption_language, len(w.changes)), ("fr", 1))
+        self.assertEqual(w.status.language.text(), "French")
+        self.assertIn("French", w.translation_notice.text())    # it says that files are checked or missing
+        self.assertEqual(w.settings_page.caption_language.note, "French")
+        self.assertEqual(self.shown(w), before, "each one keeps its place")
+
+    def test_the_same_one_again_changes_nothing(self):
+        w = self.open()
+        self.click(w.quick_page.rows["en"])
+        self.assertIs(w.pages.currentWidget(), w._main)
+        self.assertEqual(w.changes, [])
+        self.assertTrue(w.quick_page.rows["en"].isChecked())
+
+    def test_a_double_click_on_the_button_chooses_nothing(self):
+        w = self.make()
+        self.click(w.status.language)
+        self.click(w.quick_page.rows["ko"])
+        self.assertIs(w.pages.currentWidget(), w.quick_page)
+        self.assertEqual((w.settings.caption_language, w.changes), ("en", []))
+        self.assertEqual([code for code, row in w.quick_page.rows.items() if row.isChecked()], ["en"])
+
+    def test_the_second_language_changes_places(self):
+        w = self.open(caption_second=True, caption_second_language="ko")
+        self.assertEqual((w.status.language.text(), w.quick_page.rows["ko"].note), ("English\n+ Korean", "Second language"))
+        self.click(w.quick_page.rows["ko"])
+        self.assertEqual((w.settings.caption_languages(), len(w.changes)), (["ko", "en"], 1))
+        self.assertEqual(w.status.language.text(), "Korean\n+ English")
+
+    def test_a_language_from_the_long_list_stays_in_reach(self):
+        w = self.open()
+        self.click(w.quick_page.more)
+        self.assertIs(w.pages.currentWidget(), w.caption_language_page)
+        w.caption_language_page.back.emit()
+        self.assertIs(w.pages.currentWidget(), w.quick_page)
+        self.click(w.quick_page.more)
+        self.click(w.caption_language_page.rows["cy"])
+        self.assertIs(w.pages.currentWidget(), w._main)
+        self.assertEqual((self.shown(w)[0], len(self.shown(w))), ("cy", len(QUICK_LANGUAGES)))
+        w._picked_quick_language("en")
+        self.assertIn("cy", self.shown(w))
+        self.assertEqual(w.settings.quick_languages, self.shown(w))
+
+    def test_the_second_language_can_be_turned_on_here(self):
+        w = self.open()
+        self.assertFalse(w.quick_page.second.isEnabled())
+        self.click(w.quick_page.second_on)      # it is English too, so a language is asked for
+        page = w.caption_language_pages["caption_second_language"]
+        self.assertIs(w.pages.currentWidget(), page)
+        self.click(page.rows["ja"])
+        self.assertIs(w.pages.currentWidget(), w._main)
+        self.assertEqual(w.settings.caption_languages(), ["en", "ja"])
+
+    def test_the_long_list_still_leads_back_to_settings(self):
+        w = self.open()
+        self.click(w.quick_page.more)
+        w.caption_language_page.back.emit()
+        w.open_settings()
+        for act in (lambda page: page.back.emit(), lambda page: page.picked.emit("de")):
+            w.settings_page.open_caption_languages.emit("caption_language")
+            act(w.caption_language_page)
+            self.assertIs(w.pages.currentWidget(), w.settings_page)
+        self.assertEqual(w.status.language.text(), "German")
+
+    def test_it_says_when_other_people_see_it_and_waits_while_captions_are_off(self):
+        for settings, seen in ((dict(vrchat_captions=True), True), (dict(), False), (dict(vrchat=False, vrchat_captions=True), False)):
+            self.assertEqual(self.open(**settings).quick_page.public.isVisible(), seen, settings)
+        self.assertFalse(self.make(captions=False).status.language.isEnabled())
+
+    def test_every_word_in_the_bar_and_the_list_fits(self):
+        for codes in (dict(), dict(caption_language="zh-TR", caption_second=True, caption_second_language="nn")):
+            w = self.make(400, 440, **codes)
+            self.ready(w)
+            for width in (400, 480, 739, 740, 780, 820, 900, 1200):
+                w.resize(width, 440)
+                for paused in (True, False):
+                    w._set_paused(paused)
+                    w.set_talking(True)
+                    pump()
+                    self.assertTrue(w.status.room_for("Listening"), width)
+                    for part in (w.status.language, w.status.pause, w.status.clear, w.status.settings):
+                        self.assertGreaterEqual(part.width(), part.sizeHint().width(), (width, part.text()))
+                        self.assertLessEqual(part.geometry().right(), w.status.width())
+                w.pages.setCurrentWidget(w.quick_page)
+                pump()
+                for code in self.shown(w):
+                    row = w.quick_page.rows[code]
+                    self.assertGreaterEqual(row.width(), row.title_width(), (width, code))
+                w.pages.setCurrentWidget(w._main)
+                pump()
+
+
+class QuickChoices(unittest.TestCase):
+    def test_at_first_the_languages_of_the_replies_are_there_too(self):
+        codes = Settings(vrchat=True, reply_translate=True, reply_language="pl").quick_choices()
+        self.assertEqual((codes[:2], len(codes)), (["en", "pl"], len(QUICK_LANGUAGES)))
+
+    def test_those_in_use_never_leave(self):
+        s = Settings(caption_language="cy", caption_second=True, caption_second_language="is",
+                     quick_languages=["en", "ja", "ko", "es", "fr", "de", "pt", "ru", "is"])
+        self.assertEqual(s.quick_choices(), ["cy", "en", "ja", "ko", "es", "fr", "de", "pt", "is"])
+
+    def test_a_damaged_list_in_the_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "settings.json"
+            for saved, wanted in ((["xx", "ko", "ko"], ["en", "ko"]), ([1], list(QUICK_LANGUAGES)), ("ko", list(QUICK_LANGUAGES)),
+                                  (list(CAPTION_LANGUAGES), None)):
+                file.write_text(json.dumps({"quick_languages": saved}), "utf-8")
+                codes = Settings.load(file).quick_choices()
+                self.assertLessEqual(len(codes), len(QUICK_LANGUAGES))
+                self.assertEqual(codes, wanted or codes)
 
 
 class Window(WindowCase):

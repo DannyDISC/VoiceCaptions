@@ -644,5 +644,8 @@
 "Select a whole word from the original caption.": "Sélectionnez un mot entier dans le sous-titre d’origine.",
 "Check unclear speech again": "Réécouter les paroles peu claires",
 "One more try on this PC when there is time. Words marked (?) may be wrong. If speech is often unclear, choose one app and the language people speak.": "Si le temps le permet, l’IA réessaie sur ce PC. Les mots suivis de (?) peuvent être faux. Si les paroles sont souvent peu claires, choisissez une seule application et la langue parlée.",
-"Fix names and mark your name in captions and VR.": "Corrigez les noms et repérez le vôtre dans les sous-titres et en VR."
+"Fix names and mark your name in captions and VR.": "Corrigez les noms et repérez le vôtre dans les sous-titres et en VR.",
+"One press changes it. New captions come in that language.": "Un seul appui suffit pour la changer. Les nouveaux sous-titres arrivent dans cette langue.",
+"Other people in VRChat read your captions too. This changes the language for them.": "D'autres personnes dans VRChat lisent aussi vos sous-titres. La langue change aussi pour elles.",
+"All languages": "Toutes les langues"
 }

@@ -644,5 +644,8 @@
 "Select a whole word from the original caption.": "元の字幕から単語全体を選んでください。",
 "Check unclear speech again": "不明瞭な音声を再確認",
 "One more try on this PC when there is time. Words marked (?) may be wrong. If speech is often unclear, choose one app and the language people speak.": "余裕があればこのPCでもう一度試します。(?) が付いた言葉は間違っているかもしれません。不明瞭な音声が多い場合は、アプリを1つに絞り、話されている言語を選んでください。",
-"Fix names and mark your name in captions and VR.": "名前の表記を直し、字幕やVRで自分の名前を目立たせます。"
+"Fix names and mark your name in captions and VR.": "名前の表記を直し、字幕やVRで自分の名前を目立たせます。",
+"One press changes it. New captions come in that language.": "1回押すだけで変わります。新しい字幕はその言語で表示されます。",
+"Other people in VRChat read your captions too. This changes the language for them.": "VRChatのほかの人もあなたの字幕を読んでいます。その人たちに見える言語も変わります。",
+"All languages": "すべての言語"
 }

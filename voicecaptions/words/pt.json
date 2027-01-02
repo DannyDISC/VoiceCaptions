@@ -644,5 +644,8 @@
 "Select a whole word from the original caption.": "Selecione uma palavra inteira da legenda original.",
 "Check unclear speech again": "Verificar de novo a fala pouco clara",
 "One more try on this PC when there is time. Words marked (?) may be wrong. If speech is often unclear, choose one app and the language people speak.": "Se houver tempo, o programa tenta de novo neste PC. As palavras com (?) podem estar erradas. Se a fala costuma ficar pouco clara, escolha um só aplicativo e o idioma falado.",
-"Fix names and mark your name in captions and VR.": "Corrija nomes e destaque o seu nas legendas e em RV."
+"Fix names and mark your name in captions and VR.": "Corrija nomes e destaque o seu nas legendas e em RV.",
+"One press changes it. New captions come in that language.": "Um toque muda o idioma. As novas legendas aparecem nesse idioma.",
+"Other people in VRChat read your captions too. This changes the language for them.": "Outras pessoas no VRChat também leem suas legendas. Isso muda o idioma para elas também.",
+"All languages": "Todos os idiomas"
 }
